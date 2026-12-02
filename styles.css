@@ -199,6 +199,16 @@ button, input, select { font: inherit; color: inherit; }
 }
 .bottom-dock > * { pointer-events: auto; }
 
+/* Locate + compass: bottom-right, riding on top of whatever the bottom dock currently shows */
+.bottom-dock > .locate-controls {
+  pointer-events: none; align-self: flex-end;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+}
+.locate-controls .fab { pointer-events: auto; }
+.fab.locate { width: 54px; height: 54px; border-radius: 50%; font-size: 9.5px; }
+.fab.locate svg { width: 22px; height: 22px; }
+#reset-north-btn { border-radius: 50%; }
+
 .guide-bar {
   display: flex; align-items: center; gap: 12px;
   background: #0f2744; color: #fff; border-radius: var(--radius); padding: 10px 12px; box-shadow: var(--shadow);

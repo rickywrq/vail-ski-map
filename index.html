@@ -81,14 +81,6 @@
 
   <!-- ============ Right Floating Controls ============ -->
   <aside class="map-controls" aria-label="地图控制">
-    <button id="gps-btn" class="fab" type="button" aria-label="开启定位">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <span>定位</span>
-    </button>
-    <button id="reset-north-btn" class="fab hidden" type="button" aria-label="指南针：点击恢复正北朝上">
-      <svg class="north-needle" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,2.5 15.5,12 8.5,12" fill="#dc2626"/><polygon points="12,21.5 15.5,12 8.5,12" fill="#94a3b8"/></svg>
-      <span>正北</span>
-    </button>
     <button id="pin-btn" class="fab" type="button" aria-label="添加标记">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-7.2 7-12.5A7 7 0 0 0 5 9.5C5 14.8 12 22 12 22z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="9.5" r="2.5" fill="currentColor"/></svg>
       <span>标记</span>
@@ -108,6 +100,16 @@
 
   <!-- ============ Bottom Dock ============ -->
   <section class="bottom-dock">
+    <div class="locate-controls" aria-label="定位与指南针">
+      <button id="reset-north-btn" class="fab hidden" type="button" aria-label="指南针：点击恢复正北朝上">
+        <svg class="north-needle" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,2.5 15.5,12 8.5,12" fill="#dc2626"/><polygon points="12,21.5 15.5,12 8.5,12" fill="#94a3b8"/></svg>
+        <span>正北</span>
+      </button>
+      <button id="gps-btn" class="fab locate" type="button" aria-label="开启定位">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span>定位</span>
+      </button>
+    </div>
     <div id="guide-bar" class="guide-bar hidden" aria-live="polite">
       <div id="guide-arrow" class="guide-arrow" aria-hidden="true">➤</div>
       <div class="guide-text">
