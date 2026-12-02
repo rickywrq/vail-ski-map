@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Vail Ski Map — Offline GPS</title>
+  <title>Ski Map — Vail & Beaver Creek Offline GPS</title>
 
-  <!-- iOS PWA / Home Screen support -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Vail Map" />
-  <meta name="theme-color" content="#0f2744" />
+  <meta name="apple-mobile-web-app-title" content="Ski Map" />
+  <meta name="theme-color" content="#0f2744" id="meta-theme-color" />
+  <meta name="color-scheme" content="light dark" />
 
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
@@ -17,80 +18,83 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="map" role="application" aria-label="Vail Ski Resort Interactive Offline Map"></div>
+  <div id="map" role="application" aria-label="滑雪场离线地图"></div>
 
-  <!-- Top HUD: Search & Offline Status -->
+  <!-- ============ Top HUD ============ -->
   <header class="top-hud">
     <div class="search-bar">
-      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-      </svg>
-      <input
-        id="search-input"
-        type="search"
-        placeholder="搜索雪道 / 缆车 / 餐厅 (如 Riva Ridge, Chair 4)..."
-        autocomplete="off"
-        spellcheck="false"
-        aria-label="搜索雪道、缆车或地标"
-      />
+      <label class="resort-picker" title="切换雪场">
+        <span class="visually-hidden">选择雪场</span>
+        <select id="resort-select" aria-label="选择雪场"></select>
+      </label>
+      <input id="search-input" type="search" placeholder="搜索雪道 / 缆车 / 餐厅..." autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="搜索雪道、缆车或地标" />
       <button id="search-clear" class="icon-btn hidden" type="button" aria-label="清空搜索">✕</button>
-      <button id="offline-btn" class="status-pill" type="button" aria-label="查看离线缓存与设置说明">
-        <span class="dot" id="offline-dot"></span>
-        <span id="offline-label">缓存中...</span>
+      <button id="offline-btn" class="status-pill" type="button" aria-label="离线状态与设置">
+        <span class="dot"></span><span id="offline-label">缓存中</span>
       </button>
     </div>
 
     <ul id="search-results" class="search-results hidden" role="listbox" aria-label="搜索结果"></ul>
 
-    <!-- Difficulty filter & zone quick-jump bar -->
-    <div class="chip-row" aria-label="雪道筛选与区域跳转">
+    <div class="chip-row" id="chip-row" aria-label="雪道筛选与区域跳转">
       <button class="chip active" data-filter="all" type="button">全部</button>
-      <button class="chip" data-filter="green" type="button"><span class="badge-green">●</span> 绿道</button>
-      <button class="chip" data-filter="blue" type="button"><span class="badge-blue">■</span> 蓝道</button>
-      <button class="chip" data-filter="black" type="button"><span class="badge-black">◆</span> 黑道</button>
-      <button class="chip" data-filter="double-black" type="button"><span class="badge-dblack">◆◆</span> 双黑</button>
+      <button class="chip" data-filter="green" type="button"><span class="sym-green">●</span> 绿</button>
+      <button class="chip" data-filter="blue" type="button"><span class="sym-blue">■</span> 蓝</button>
+      <button class="chip" data-filter="black" type="button"><span class="sym-black">◆</span> 黑</button>
+      <button class="chip" data-filter="double-black" type="button"><span class="sym-dblack">◆◆</span> 双黑</button>
       <span class="chip-sep" aria-hidden="true"></span>
-      <button class="chip zone-chip" data-zone="front" type="button">Front Side</button>
-      <button class="chip zone-chip" data-zone="bowls" type="button">Back Bowls</button>
-      <button class="chip zone-chip" data-zone="bluesky" type="button">Blue Sky</button>
+      <span id="zone-chips" class="zone-chips"></span>
+    </div>
+
+    <div id="update-banner" class="banner hidden" role="status">
+      <span>🆕 新版本已下载</span>
+      <button id="update-apply" type="button">立即刷新</button>
+    </div>
+    <div id="install-banner" class="banner hidden" role="status">
+      <span>📲 Safari「分享 → 添加到主屏幕」可全屏离线使用</span>
+      <button id="install-dismiss" type="button" aria-label="关闭">✕</button>
     </div>
   </header>
 
-  <!-- Right Floating Map Controls -->
-  <aside class="map-controls" aria-label="定位与地图控制">
-    <button id="gps-btn" class="fab" type="button" aria-label="开启或居中 GPS 定位" title="GPS 定位">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="3" fill="currentColor"/>
-        <path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-      </svg>
+  <!-- ============ Right Floating Controls ============ -->
+  <aside class="map-controls" aria-label="地图控制">
+    <button id="gps-btn" class="fab" type="button" aria-label="GPS 定位">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       <span>GPS</span>
     </button>
-
-    <button id="compass-btn" class="fab" type="button" aria-label="开启指南针朝向" title="指南针朝向">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <polygon points="12,3 15.5,12 12,10.5 8.5,12" fill="#dc2626"/>
-        <polygon points="12,21 15.5,12 12,13.5 8.5,12" fill="#64748b"/>
-        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/>
-      </svg>
-      <span>朝向</span>
+    <button id="compass-btn" class="fab" type="button" aria-label="指南针朝向">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 15.5,12 12,10.5 8.5,12" fill="#dc2626"/><polygon points="12,21 15.5,12 12,13.5 8.5,12" fill="#94a3b8"/><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      <span id="compass-label">朝向</span>
     </button>
-
-    <button id="topo-btn" class="fab" type="button" aria-label="切换在线等高线底图" title="在线地形底图">
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M3 18l5-8 4 5 3-4 6 7H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-      </svg>
-      <span>地形</span>
+    <button id="pin-btn" class="fab" type="button" aria-label="添加标记">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-7.2 7-12.5A7 7 0 0 0 5 9.5C5 14.8 12 22 12 22z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="9.5" r="2.5" fill="currentColor"/></svg>
+      <span>标记</span>
     </button>
-
-    <button id="reset-north-btn" class="fab hidden" type="button" aria-label="重置正北方向" title="重置正北">
-      <span class="north-n">N</span>
-      <span>正北</span>
+    <button id="nearby-btn" class="fab" type="button" aria-label="附近缆车与标记">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>附近</span>
     </button>
+    <button id="track-btn" class="fab" type="button" aria-label="滑行记录">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>
+      <span id="track-label">记录</span>
+    </button>
+    <button id="sos-btn" class="fab sos" type="button" aria-label="紧急求助">
+      <span class="sos-text">SOS</span>
+    </button>
+    <button id="reset-north-btn" class="fab hidden" type="button" aria-label="重置正北"><span class="north-n">N</span><span>正北</span></button>
   </aside>
 
-  <!-- Bottom Telemetry & Selected Feature Card -->
+  <!-- ============ Bottom Dock ============ -->
   <section class="bottom-dock">
-    <!-- Selected Trail / Lift / POI Detail Card -->
+    <div id="guide-bar" class="guide-bar hidden" aria-live="polite">
+      <div id="guide-arrow" class="guide-arrow" aria-hidden="true">➤</div>
+      <div class="guide-text">
+        <strong id="guide-title">--</strong>
+        <span id="guide-sub">--</span>
+      </div>
+      <button id="guide-close" class="icon-btn" type="button" aria-label="停止导航">✕</button>
+    </div>
+
     <div id="feature-card" class="feature-card hidden" aria-live="polite">
       <div class="feature-header">
         <div class="feature-title-wrap">
@@ -100,70 +104,190 @@
         <button id="feature-close" class="icon-btn" type="button" aria-label="关闭详情">✕</button>
       </div>
       <p id="feature-meta" class="feature-meta"></p>
+      <div class="feature-actions">
+        <button id="feature-goto" class="mini-btn" type="button">🧭 导航过去</button>
+        <button id="feature-pin" class="mini-btn" type="button">📍 标记此处</button>
+        <button id="feature-extra" class="mini-btn hidden" type="button">🗑 删除</button>
+      </div>
     </div>
 
-    <!-- Compact Live GPS Telemetry Strip -->
-    <div class="telemetry-bar" id="telemetry-bar">
+    <div class="telemetry-bar">
       <div class="metric">
-        <span class="metric-label">海拔 ALT</span>
-        <span class="metric-value" id="val-alt">-- ft</span>
-        <span class="metric-sub" id="val-alt-m">-- m</span>
+        <span class="metric-label">海拔</span>
+        <span class="metric-value" id="val-alt">--</span>
+        <span class="metric-sub" id="val-alt-sub">--</span>
       </div>
       <div class="metric">
-        <span class="metric-label">精度 ACC</span>
+        <span class="metric-label">精度</span>
         <span class="metric-value" id="val-acc">未开启</span>
         <span class="metric-sub" id="val-gps-state">点右侧 GPS</span>
       </div>
       <div class="metric">
         <span class="metric-label">朝向 / 速度</span>
         <span class="metric-value" id="val-heading">--°</span>
-        <span class="metric-sub" id="val-speed">0 mph</span>
+        <span class="metric-sub" id="val-speed">--</span>
+      </div>
+      <div class="where-row" id="where-row">
+        <span id="where-text">📍 打开 GPS 显示你所在的雪道</span>
+        <span id="track-mini" class="track-mini hidden"></span>
       </div>
     </div>
   </section>
 
-  <!-- Native Dialog for Offline Status & iPhone Setup Guide -->
-  <dialog id="info-dialog" class="info-dialog">
+  <!-- ============ Add Pin Dialog ============ -->
+  <dialog id="pin-dialog" class="sheet">
+    <form method="dialog" id="pin-form">
+      <div class="dialog-header">
+        <h2>添加标记</h2>
+        <button class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
+      </div>
+      <div class="dialog-body">
+        <p class="hint" id="pin-source">位置：--</p>
+        <fieldset class="seg" id="pin-type-group">
+          <legend>类型</legend>
+          <label><input type="radio" name="ptype" value="meet" checked /><span>🚩 集合点</span></label>
+          <label><input type="radio" name="ptype" value="parking" /><span>🚗 停车</span></label>
+          <label><input type="radio" name="ptype" value="food" /><span>🍔 午餐</span></label>
+          <label><input type="radio" name="ptype" value="custom" /><span>⭐ 其他</span></label>
+        </fieldset>
+        <label class="field">
+          <span>名称</span>
+          <input id="pin-name" type="text" maxlength="40" placeholder="例如：Two Elk 门口 / 停车场 B3" />
+        </label>
+        <label class="check"><input type="checkbox" id="pin-navigate" checked /> 保存后导航到这里</label>
+        <div class="dialog-actions">
+          <button class="secondary-btn" type="button" data-close>取消</button>
+          <button class="primary-btn" value="save" type="submit" id="pin-save">保存标记</button>
+        </div>
+        <p class="hint">提示：在地图上<strong>长按</strong>任意位置也能直接添加标记。</p>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ============ Nearby / Pins / Track Sheet ============ -->
+  <dialog id="nearby-dialog" class="sheet tall">
     <div class="dialog-header">
-      <h2>离线状态与 iPhone 使用指南</h2>
-      <button id="dialog-close" class="icon-btn" type="button" aria-label="关闭弹窗">✕</button>
+      <div class="tabs" role="tablist">
+        <button role="tab" class="tab active" data-tab="lifts" type="button">🚡 缆车</button>
+        <button role="tab" class="tab" data-tab="food" type="button">🍽 设施</button>
+        <button role="tab" class="tab" data-tab="pins" type="button">📍 标记</button>
+        <button role="tab" class="tab" data-tab="track" type="button">📈 记录</button>
+      </div>
+      <button class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
     </div>
     <div class="dialog-body">
-      <div class="stat-grid">
-        <div class="stat-box">
-          <strong id="stat-runs">--</strong>
-          <span>雪道段</span>
+      <p class="hint" id="nearby-origin">距离从：地图中心</p>
+      <ul id="nearby-list" class="item-list"></ul>
+      <div id="track-panel" class="track-panel hidden">
+        <div class="stat-grid">
+          <div class="stat-box"><strong id="ts-dist">--</strong><span>滑行距离</span></div>
+          <div class="stat-box"><strong id="ts-vert">--</strong><span>累计落差</span></div>
+          <div class="stat-box"><strong id="ts-max">--</strong><span>最高速度</span></div>
+          <div class="stat-box"><strong id="ts-runs">--</strong><span>趟数</span></div>
+          <div class="stat-box"><strong id="ts-time">--</strong><span>时长</span></div>
+          <div class="stat-box"><strong id="ts-top">--</strong><span>最高海拔</span></div>
         </div>
-        <div class="stat-box">
-          <strong id="stat-lifts">--</strong>
-          <span>缆车线</span>
+        <p class="hint">记录只在 App 处于前台时进行（iOS 限制）。开启记录时会自动保持屏幕常亮；锁屏期间的轨迹会以直线连接。</p>
+        <div class="dialog-actions wrap">
+          <button id="track-toggle" class="primary-btn" type="button">开始记录</button>
+          <button id="track-export" class="secondary-btn" type="button">导出 GPX</button>
+          <button id="track-clear" class="secondary-btn danger" type="button">清空</button>
         </div>
-        <div class="stat-box">
-          <strong id="stat-pois">--</strong>
-          <span>地标/峰顶</span>
-        </div>
-        <div class="stat-box">
-          <strong id="stat-cache">--</strong>
-          <span>已缓存文件</span>
-        </div>
-      </div>
-
-      <p id="dialog-sw-status" class="sw-note">正在检查 Service Worker 离线缓存状态...</p>
-
-      <h3>上山前准备（iPhone 必看）</h3>
-      <ol class="guide-list">
-        <li><strong>添加到主屏幕</strong>：在 Safari 点底部「分享」→「添加到主屏幕」，之后从桌面图标打开即可全屏离线运行。</li>
-        <li><strong>定位权限免重复弹窗</strong>：首次点右侧 <code>GPS</code> 允许后，去 iPhone「设置 → 隐私与安全性 → 定位服务 → Safari 浏览器网站」设为<strong>使用 App 期间</strong>。</li>
-        <li><strong>出发前一晚保活</strong>：在酒店连 Wi-Fi 打开一次本页面，确认右上角显示<strong>「离线就绪」</strong>（如需在线地形等高线，可打开「地形」按钮缩放浏览一遍让手机顺带缓存瓦片）。</li>
-        <li><strong>飞行模式实测</strong>：打开 iPhone 飞行模式，从主屏幕重新打开本 App，地图、雪道搜索与 GPS 红点/海拔均应正常可用（硬件 GPS 不依赖蜂窝网络）。</li>
-      </ol>
-
-      <div class="dialog-actions">
-        <button id="refresh-cache-btn" class="primary-btn" type="button">强制刷新离线缓存</button>
-        <button id="dialog-ok-btn" class="secondary-btn" type="button">知道了</button>
       </div>
     </div>
   </dialog>
+
+  <!-- ============ SOS Dialog ============ -->
+  <dialog id="sos-dialog" class="sheet">
+    <div class="dialog-header">
+      <h2>🆘 紧急求助</h2>
+      <button class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="sos-card">
+        <div class="sos-row"><span>坐标</span><strong id="sos-coords">--</strong></div>
+        <div class="sos-row"><span>度分秒</span><strong id="sos-dms">--</strong></div>
+        <div class="sos-row"><span>海拔</span><strong id="sos-alt">--</strong></div>
+        <div class="sos-row"><span>附近</span><strong id="sos-near">--</strong></div>
+        <div class="sos-row"><span>精度 / 时间</span><strong id="sos-acc">--</strong></div>
+      </div>
+      <p class="hint">向 Ski Patrol 或 911 报告上面的<strong>雪道名 + 坐标</strong>。没有自家运营商信号时，911 仍可能通过其他运营商接通；iPhone 14 及以上还支持「卫星紧急求救」。</p>
+      <div class="dialog-actions wrap">
+        <a class="primary-btn danger-fill" href="tel:911">📞 拨打 911</a>
+        <button id="sos-copy" class="secondary-btn" type="button">复制位置</button>
+        <button id="sos-share" class="secondary-btn" type="button">分享位置</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ============ Settings / Info Dialog ============ -->
+  <dialog id="info-dialog" class="sheet tall">
+    <div class="dialog-header">
+      <h2>设置与离线状态</h2>
+      <button class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="stat-grid four">
+        <div class="stat-box"><strong id="stat-runs">--</strong><span>雪道段</span></div>
+        <div class="stat-box"><strong id="stat-lifts">--</strong><span>缆车</span></div>
+        <div class="stat-box"><strong id="stat-pois">--</strong><span>地标</span></div>
+        <div class="stat-box"><strong id="stat-cache">--</strong><span>已缓存</span></div>
+      </div>
+      <p id="dialog-sw-status" class="note">正在检查离线缓存...</p>
+      <p id="sun-info" class="hint"></p>
+
+      <h3>显示</h3>
+      <div class="setting-row">
+        <span>主题</span>
+        <div class="seg compact" id="theme-seg">
+          <label><input type="radio" name="theme" value="auto" /><span>自动</span></label>
+          <label><input type="radio" name="theme" value="light" /><span>浅色</span></label>
+          <label><input type="radio" name="theme" value="dark" /><span>深色</span></label>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>单位</span>
+        <div class="seg compact" id="units-seg">
+          <label><input type="radio" name="units" value="imperial" /><span>英制 ft/mph</span></label>
+          <label><input type="radio" name="units" value="metric" /><span>公制 m/kmh</span></label>
+        </div>
+      </div>
+      <label class="setting-row check"><span>显示餐厅/设施图标</span><input type="checkbox" id="set-pois" /></label>
+      <label class="setting-row check"><span>保持屏幕常亮</span><input type="checkbox" id="set-wakelock" /></label>
+      <label class="setting-row check"><span>GPS 进入其他雪场时自动切换</span><input type="checkbox" id="set-autoswitch" /></label>
+
+      <h3>离线数据</h3>
+      <p class="hint" id="data-updated">--</p>
+      <div class="dialog-actions wrap">
+        <button id="check-update-btn" class="secondary-btn" type="button">检查雪道数据更新</button>
+        <button id="topo-cache-btn" class="secondary-btn" type="button">下载本雪场等高线</button>
+        <button id="topo-toggle-btn" class="secondary-btn" type="button">显示等高线底图</button>
+      </div>
+      <p class="hint" id="topo-progress">等高线来自 OpenTopoMap，下载约 4 MB（z12–15），请在 Wi-Fi 下操作。</p>
+
+      <h3>导出</h3>
+      <div class="dialog-actions wrap">
+        <button id="export-pins-btn" class="secondary-btn" type="button">标记 → GPX</button>
+        <button id="export-track-btn" class="secondary-btn" type="button">轨迹 → GPX</button>
+        <button id="export-data-btn" class="secondary-btn" type="button">雪场 → GeoJSON</button>
+      </div>
+
+      <h3>上山前 Checklist</h3>
+      <ol class="guide-list">
+        <li>Safari「分享 → 添加到主屏幕」，从桌面图标打开。</li>
+        <li>点 <code>GPS</code> 允许定位，然后在「设置 → 隐私与安全性 → 定位服务 → Safari 浏览器网站」设为<strong>使用 App 期间</strong>。</li>
+        <li>前一晚连 Wi-Fi 打开一次，确认右上角为<strong>离线就绪</strong>，可顺便下载等高线。</li>
+        <li>开飞行模式重新打开 App 测试：地图、搜索、GPS 都应正常。</li>
+      </ol>
+
+      <div class="dialog-actions">
+        <button id="refresh-cache-btn" class="secondary-btn danger" type="button">清空缓存并重新下载</button>
+      </div>
+      <p class="hint small">雪道数据 © OpenStreetMap contributors (ODbL) · 等高线 © OpenTopoMap (CC-BY-SA) · <span id="app-version"></span></p>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="./vendor/maplibre-gl.js"></script>
   <script src="./app.js"></script>

@@ -1,0 +1,37 @@
+{
+  "resorts": [
+    {
+      "id": "vail",
+      "name": "Vail",
+      "fullName": "Vail Mountain Resort",
+      "timezone": "America/Denver",
+      "bbox": [-106.415, 39.560, -106.290, 39.655],
+      "center": [-106.355, 39.603],
+      "zoom": 12.7,
+      "zones": [
+        { "name": "Vail Village", "center": [-106.372, 39.627], "zoom": 14.2 },
+        { "name": "Lionshead", "center": [-106.388, 39.628], "zoom": 14.3 },
+        { "name": "Mid-Vail", "center": [-106.364, 39.611], "zoom": 14.3 },
+        { "name": "Back Bowls", "center": [-106.343, 39.600], "zoom": 13.8 },
+        { "name": "Blue Sky Basin", "center": [-106.327, 39.573], "zoom": 14.0 }
+      ]
+    },
+    {
+      "id": "beavercreek",
+      "name": "Beaver Creek",
+      "fullName": "Beaver Creek Resort",
+      "timezone": "America/Denver",
+      "bbox": [-106.590, 39.555, -106.470, 39.650],
+      "center": [-106.527, 39.600],
+      "zoom": 12.9,
+      "zones": [
+        { "name": "BC Village", "center": [-106.514, 39.601], "zoom": 14.4 },
+        { "name": "Bachelor Gulch", "center": [-106.545, 39.613], "zoom": 14.2 },
+        { "name": "Arrowhead", "center": [-106.556, 39.624], "zoom": 14.3 },
+        { "name": "McCoy Park", "center": [-106.549, 39.591], "zoom": 14.6 },
+        { "name": "Grouse / Birds of Prey", "center": [-106.518, 39.578], "zoom": 14.0 },
+        { "name": "Rose Bowl", "center": [-106.501, 39.581], "zoom": 14.5 }
+      ]
+    }
+  ]
+}

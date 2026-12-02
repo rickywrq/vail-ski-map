@@ -1,112 +1,136 @@
-const CACHE_VERSION = "vail-ski-pwa-v1";
-const TILE_CACHE = "vail-ski-tiles-v1";
+/* Ski Map service worker
+ * - App shell: versioned, cache-first (bump VERSION to ship an update; the page shows a "refresh" banner)
+ * - Ski data (data/*.json): stale-while-revalidate, network-first when the page asks with cache:"no-store"
+ * - Topo tiles: cache-first, persisted across versions
+ */
+const VERSION = "2.0.0";
+const SHELL_CACHE = `skimap-shell-${VERSION}`;
+const DATA_CACHE = "skimap-data";
+const TILE_CACHE = "skimap-tiles";
+const RESORTS = ["vail", "beavercreek"];
 
-const PRECACHE_ASSETS = [
+const SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./manifest.json",
+  "./resorts.json",
   "./vendor/maplibre-gl.js",
   "./vendor/maplibre-gl.css",
   "./vendor/glyphs/Noto%20Sans%20Regular/0-255.pbf",
   "./vendor/glyphs/Noto%20Sans%20Bold/0-255.pbf",
-  "./data/vail_runs.geojson",
-  "./data/vail_lifts.geojson",
-  "./data/vail_pois.geojson",
   "./icons/apple-touch-icon.png",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
 ];
+const DATA = ["./data/meta.json", ...RESORTS.flatMap((r) => ["runs", "lifts", "pois"].map((k) => `./data/${r}_${k}.geojson`))];
+
+const reload = (url) => new Request(url, { cache: "reload" });
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(CACHE_VERSION)
-      .then((cache) => cache.addAll(PRECACHE_ASSETS))
-      .then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    const shell = await caches.open(SHELL_CACHE);
+    await shell.addAll(SHELL.map(reload));
+    const data = await caches.open(DATA_CACHE);
+    await Promise.all(DATA.map(async (url) => {
+      try {
+        const resp = await fetch(reload(url));
+        if (resp.ok) await data.put(url, resp);
+      } catch { /* keep previous copy */ }
+    }));
+    // First install (or upgrade from the legacy v1 app, which has no update banner) activates immediately;
+    // later updates wait for the user to tap "refresh".
+    if (!self.registration.active || (await caches.has("vail-ski-pwa-v1"))) self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k !== CACHE_VERSION && k !== TILE_CACHE)
-            .map((k) => caches.delete(k))
-        )
-      )
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const keep = new Set([SHELL_CACHE, DATA_CACHE, TILE_CACHE]);
+    for (const key of await caches.keys()) if (!keep.has(key)) await caches.delete(key);
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
-    self.skipWaiting();
-  }
+  if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
 });
 
+const emptyPbf = () => new Response(new Uint8Array(0), { status: 200, headers: { "Content-Type": "application/x-protobuf" } });
+
 self.addEventListener("fetch", (event) => {
-  const { request } = event;
-  if (request.method !== "GET") return;
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
 
-  const url = new URL(request.url);
-
-  // Cache-first for optional online topo basemap tiles when user browses on Wi-Fi
-  if (url.hostname.includes("opentopomap.org") || url.hostname.includes("tile.openstreetmap.org")) {
-    event.respondWith(
-      caches.open(TILE_CACHE).then(async (cache) => {
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        try {
-          const resp = await fetch(request);
-          if (resp && (resp.ok || resp.type === "opaque")) {
-            cache.put(request, resp.clone());
-          }
-          return resp;
-        } catch {
-          return new Response("", { status: 204 });
-        }
-      })
-    );
-    return;
-  }
-
-  // Only intercept same-origin requests
-  if (url.origin !== self.location.origin) return;
-
-  // Navigation requests fall back to cached index.html
-  if (request.mode === "navigate") {
-    event.respondWith(
-      caches.match("./index.html").then((cached) => cached || fetch(request))
-    );
-    return;
-  }
-
-  // Cache-first for all app shell, MapLibre, glyphs, and GeoJSON data
-  event.respondWith(
-    caches.match(request).then(async (cached) => {
-      if (cached) return cached;
+  // Topo raster tiles: cache-first
+  if (url.hostname.endsWith("opentopomap.org")) {
+    event.respondWith((async () => {
+      const cache = await caches.open(TILE_CACHE);
+      const hit = await cache.match(req.url);
+      if (hit) return hit;
       try {
-        const resp = await fetch(request);
-        if (resp && resp.ok) {
-          const cache = await caches.open(CACHE_VERSION);
-          cache.put(request, resp.clone());
-        }
+        const resp = await fetch(req);
+        if (resp.ok) cache.put(req.url, resp.clone());
         return resp;
       } catch {
-        // Return an empty PBF for any uncached non-ASCII glyph range offline
-        if (url.pathname.endsWith(".pbf")) {
-          return new Response(new Uint8Array(0), {
-            status: 200,
-            headers: { "Content-Type": "application/x-protobuf" }
-          });
-        }
-        return new Response("Offline", { status: 503 });
+        return new Response("", { status: 504 });
       }
-    })
-  );
+    })());
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;
+
+  // Navigation -> cached shell
+  if (req.mode === "navigate") {
+    event.respondWith((async () => (await caches.match("./index.html", { ignoreSearch: true })) || fetch(req))());
+    return;
+  }
+
+  // Ski data: SWR (or network-first when explicitly requested)
+  if (url.pathname.includes("/data/") || url.pathname.endsWith("/resorts.json")) {
+    event.respondWith((async () => {
+      const cache = await caches.open(url.pathname.endsWith("/resorts.json") ? SHELL_CACHE : DATA_CACHE);
+      const key = url.pathname.endsWith("/resorts.json") ? "./resorts.json" : "." + url.pathname.slice(url.pathname.indexOf("/data/"));
+      const cached = await cache.match(key, { ignoreSearch: true });
+      const network = fetch(req.url, { cache: "no-store" }).then((resp) => {
+        if (resp.ok) cache.put(key, resp.clone());
+        return resp;
+      });
+      if (req.cache === "no-store" || req.cache === "reload" || !cached) {
+        try { return await network; } catch { return cached || new Response("{}", { status: 503 }); }
+      }
+      event.waitUntil(network.catch(() => {}));
+      return cached;
+    })());
+    return;
+  }
+
+  // Glyph ranges outside the bundled Latin set -> empty PBF so labels still render
+  if (url.pathname.endsWith(".pbf")) {
+    event.respondWith((async () => {
+      const hit = await caches.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      try {
+        const resp = await fetch(req);
+        return resp.ok ? resp : emptyPbf();
+      } catch { return emptyPbf(); }
+    })());
+    return;
+  }
+
+  // Everything else same-origin: cache-first
+  event.respondWith((async () => {
+    const hit = await caches.match(req, { ignoreSearch: true });
+    if (hit) return hit;
+    try {
+      const resp = await fetch(req);
+      if (resp.ok) (await caches.open(SHELL_CACHE)).put(req, resp.clone());
+      return resp;
+    } catch {
+      return new Response("Offline", { status: 503 });
+    }
+  })());
 });

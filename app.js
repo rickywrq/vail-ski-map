@@ -1,927 +1,1668 @@
 (() => {
   "use strict";
 
-  // Vail Resort view presets
-  const ZONES = {
-    overview: { center: [-106.355, 39.612], zoom: 12.6, pitch: 0, bearing: 0 },
-    front: { center: [-106.373, 39.631], zoom: 13.8, pitch: 0, bearing: 0 },
-    bowls: { center: [-106.342, 39.609], zoom: 13.5, pitch: 0, bearing: 0 },
-    bluesky: { center: [-106.343, 39.586], zoom: 13.8, pitch: 0, bearing: 0 }
+  const APP_VERSION = "2.0.0";
+  const FT = 3.28084;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // ---------------------------------------------------------------- storage
+  const store = {
+    get(key, fallback) {
+      try {
+        const v = localStorage.getItem("skimap:" + key);
+        return v == null ? fallback : JSON.parse(v);
+      } catch { return fallback; }
+    },
+    set(key, value) {
+      try { localStorage.setItem("skimap:" + key, JSON.stringify(value)); } catch { /* quota */ }
+    }
   };
 
-  const DIFF_INFO = {
-    novice: { label: "● Green (Novice)", cls: "green", group: "green" },
-    easy: { label: "● Green (Easy)", cls: "green", group: "green" },
-    intermediate: { label: "■ Blue (Intermediate)", cls: "blue", group: "blue" },
-    advanced: { label: "◆ Black (Advanced)", cls: "black", group: "black" },
-    expert: { label: "◆◆ Double Black (Expert)", cls: "double-black", group: "double-black" },
-    unknown: { label: "Trail", cls: "", group: "all" }
-  };
+  const settings = Object.assign(
+    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false },
+    store.get("settings", {})
+  );
+  const saveSettings = () => store.set("settings", settings);
+
+  const emptyTrack = () => ({ segments: [], startedAt: null, activeMs: 0, stats: { dist: 0, vert: 0, maxSpd: 0, runs: 0, top: null }, run: { ref: null, down: 0, up: 0 } });
 
   const state = {
-    runs: null,
-    lifts: null,
-    pois: null,
+    resorts: [],
+    resortById: {},
+    resortId: store.get("resort", "vail"),
+    meta: null,
+    byFid: new Map(),
+    runs: [],
+    lifts: [],
+    pois: [],
     searchIndex: [],
     watchId: null,
-    followGps: false,
-    lastPos: null,
-    compassEnabled: false,
+    follow: false,
+    pos: null,
+    altEma: null,
+    compass: false,
     headingUp: false,
-    compassHeading: null,
-    topoVisible: false,
-    activeFilter: "all",
-    gpsMarker: null,
-    gpsConeEl: null
+    heading: null,
+    filter: "all",
+    marker: null,
+    coneEl: null,
+    pins: store.get("pins", []),
+    target: store.get("target", null),
+    track: store.get("track", null) || emptyTrack(),
+    recording: false,
+    recStart: 0,
+    lastPersist: 0,
+    wakeLock: null,
+    selected: null,
+    nearbyTab: "lifts",
+    suppressClick: false,
+    outsideWarned: false,
+    pendingPin: null,
+    lastHeadingEase: 0
   };
 
-  // DOM elements
-  const els = {
-    searchInput: document.getElementById("search-input"),
-    searchClear: document.getElementById("search-clear"),
-    searchResults: document.getElementById("search-results"),
-    offlineBtn: document.getElementById("offline-btn"),
-    offlineLabel: document.getElementById("offline-label"),
-    gpsBtn: document.getElementById("gps-btn"),
-    compassBtn: document.getElementById("compass-btn"),
-    topoBtn: document.getElementById("topo-btn"),
-    resetNorthBtn: document.getElementById("reset-north-btn"),
-    featureCard: document.getElementById("feature-card"),
-    featureBadge: document.getElementById("feature-badge"),
-    featureTitle: document.getElementById("feature-title"),
-    featureMeta: document.getElementById("feature-meta"),
-    featureClose: document.getElementById("feature-close"),
-    valAlt: document.getElementById("val-alt"),
-    valAltM: document.getElementById("val-alt-m"),
-    valAcc: document.getElementById("val-acc"),
-    valGpsState: document.getElementById("val-gps-state"),
-    valHeading: document.getElementById("val-heading"),
-    valSpeed: document.getElementById("val-speed"),
-    infoDialog: document.getElementById("info-dialog"),
-    dialogClose: document.getElementById("dialog-close"),
-    dialogOkBtn: document.getElementById("dialog-ok-btn"),
-    refreshCacheBtn: document.getElementById("refresh-cache-btn"),
-    dialogSwStatus: document.getElementById("dialog-sw-status"),
-    statRuns: document.getElementById("stat-runs"),
-    statLifts: document.getElementById("stat-lifts"),
-    statPois: document.getElementById("stat-pois"),
-    statCache: document.getElementById("stat-cache")
+  let map = null;
+  let mapReady = false;
+
+  // ---------------------------------------------------------------- formatting
+  const imperial = () => settings.units === "imperial";
+  const fmtAlt = (m) => (m == null || Number.isNaN(m) ? "--" : imperial() ? `${Math.round(m * FT).toLocaleString()} ft` : `${Math.round(m).toLocaleString()} m`);
+  const fmtAltSecondary = (m) => (m == null ? "--" : imperial() ? `${Math.round(m).toLocaleString()} m` : `${Math.round(m * FT).toLocaleString()} ft`);
+  const fmtDelta = (m) => {
+    const v = imperial() ? Math.round(m * FT) : Math.round(m);
+    return `${v > 0 ? "+" : ""}${v.toLocaleString()} ${imperial() ? "ft" : "m"}`;
+  };
+  const fmtDist = (m) => {
+    if (m == null) return "--";
+    if (imperial()) {
+      const ft = m * FT;
+      return ft < 1000 ? `${Math.round(ft)} ft` : `${(m / 1609.344).toFixed(2)} mi`;
+    }
+    return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(2)} km`;
+  };
+  const fmtSpeed = (mps) => (mps == null ? "--" : imperial() ? `${(mps * 2.23694).toFixed(1)} mph` : `${(mps * 3.6).toFixed(1)} km/h`);
+  const fmtDuration = (ms) => {
+    const m = Math.floor(ms / 60000);
+    return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  };
+  const DIRS_CN = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
+  const DIRS_EN = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  const ARROWS = ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"];
+  const dirIndex = (deg) => Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+
+  const DIFF = {
+    novice: { label: "● 绿道 Novice", cls: "green", sym: "●" },
+    easy: { label: "● 绿道 Easy", cls: "green", sym: "●" },
+    intermediate: { label: "■ 蓝道", cls: "blue", sym: "■" },
+    advanced: { label: "◆ 黑道", cls: "black", sym: "◆" },
+    expert: { label: "◆◆ 双黑", cls: "double-black", sym: "◆◆" },
+    unknown: { label: "雪道", cls: "", sym: "" }
+  };
+  const AERIALWAY = {
+    gondola: "Gondola 缆车厢", chair_lift: "Chairlift 吊椅", mixed_lift: "Chondola 混合", platter: "Platter 拖牵",
+    "t-bar": "T-bar 拖牵", j_bar: "J-bar 拖牵", drag_lift: "拖牵", magic_carpet: "魔毯", cable_car: "Cable car", rope_tow: "拖绳"
+  };
+  const POI_CAT = {
+    peak: "山峰", lodge: "餐厅 / 休息", toilets: "洗手间", parking: "停车场", patrol: "巡逻站 Patrol",
+    aed: "AED 除颤器", viewpoint: "观景 / 信息", lift_station: "缆车站"
+  };
+  const PIN_TYPES = {
+    meet: { label: "集合点", emoji: "🚩", color: "#f59e0b" },
+    parking: { label: "停车", emoji: "🚗", color: "#7c3aed" },
+    food: { label: "午餐", emoji: "🍔", color: "#ea580c" },
+    custom: { label: "标记", emoji: "⭐", color: "#0891b2" }
   };
 
-  // Build self-hosted glyphs URL without percent-encoding MapLibre template placeholders
-  const glyphsUrl =
-    new URL("./vendor/glyphs/", window.location.href).href + "{fontstack}/{range}.pbf";
+  // ---------------------------------------------------------------- geo helpers
+  const toRad = (d) => (d * Math.PI) / 180;
+  function haversine(lng1, lat1, lng2, lat2) {
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return 2 * 6371000 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+  function bearing(lng1, lat1, lng2, lat2) {
+    const y = Math.sin(toRad(lng2 - lng1)) * Math.cos(toRad(lat2));
+    const x = Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) - Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lng2 - lng1));
+    return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+  }
+  function lineLength(coords) {
+    let d = 0;
+    for (let i = 1; i < coords.length; i++) d += haversine(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+    return d;
+  }
+  function pointInRing(lng, lat, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i];
+      const [xj, yj] = ring[j];
+      if (yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  function distToLine(lng, lat, coords) {
+    const kx = Math.cos(toRad(lat)) * 111320;
+    const ky = 110540;
+    let best = Infinity;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const ax = (coords[i][0] - lng) * kx, ay = (coords[i][1] - lat) * ky;
+      const bx = (coords[i + 1][0] - lng) * kx, by = (coords[i + 1][1] - lat) * ky;
+      const dx = bx - ax, dy = by - ay;
+      const len2 = dx * dx + dy * dy;
+      const t = len2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
+      const d = Math.hypot(ax + t * dx, ay + t * dy);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+  function geomCoords(g) {
+    if (g.type === "Point") return [g.coordinates];
+    if (g.type === "LineString") return g.coordinates;
+    if (g.type === "Polygon") return g.coordinates[0];
+    return [];
+  }
+  function bboxOf(coords) {
+    let w = 180, s = 90, e = -180, n = -90;
+    for (const [x, y] of coords) { if (x < w) w = x; if (x > e) e = x; if (y < s) s = y; if (y > n) n = y; }
+    return [w, s, e, n];
+  }
+  function featureAnchor(f) {
+    // Lifts: bottom station (OSM aerialways run bottom -> top). Runs: top/entry (pistes are drawn downhill).
+    const c = geomCoords(f.geometry);
+    if (f.geometry.type === "Point") return c[0];
+    if (f.geometry.type === "Polygon") {
+      const b = bboxOf(c);
+      return [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+    }
+    return c[0];
+  }
+  const inBbox = (lng, lat, b, pad = 0) => lng >= b[0] - pad && lng <= b[2] + pad && lat >= b[1] - pad && lat <= b[3] + pad;
+  function toDMS(deg, pos, neg) {
+    const d = Math.abs(deg);
+    const D = Math.floor(d);
+    const M = Math.floor((d - D) * 60);
+    const S = ((d - D - M / 60) * 3600).toFixed(1);
+    return `${D}°${M}'${S}"${deg >= 0 ? pos : neg}`;
+  }
 
-  const map = new maplibregl.Map({
-    container: "map",
-    center: ZONES.overview.center,
-    zoom: ZONES.overview.zoom,
-    minZoom: 10.5,
-    maxZoom: 18,
-    maxBounds: [
-      [-106.50, 39.50],
-      [-106.20, 39.72]
-    ],
-    attributionControl: false,
-    style: {
+  // Sunrise / sunset (SunCalc algorithm)
+  function sunTimes(date, lat, lng) {
+    const rad = Math.PI / 180, dayMs = 86400000, J1970 = 2440588, J2000 = 2451545;
+    const d = date.valueOf() / dayMs - 0.5 + J1970 - J2000;
+    const lw = rad * -lng, phi = rad * lat;
+    const n = Math.round(d - 0.0009 - lw / (2 * Math.PI));
+    const ds = 0.0009 + lw / (2 * Math.PI) + n;
+    const M = rad * (357.5291 + 0.98560028 * ds);
+    const C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M));
+    const L = M + C + rad * 102.9372 + Math.PI;
+    const dec = Math.asin(Math.sin(L) * Math.sin(rad * 23.4397));
+    const Jtransit = J2000 + ds + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+    const w = Math.acos((Math.sin(rad * -0.833) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec)));
+    const a = 0.0009 + (w + lw) / (2 * Math.PI) + n;
+    const Jset = J2000 + a + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+    const Jrise = Jtransit - (Jset - Jtransit);
+    const fromJ = (j) => new Date((j + 0.5 - J1970) * dayMs);
+    return { sunrise: fromJ(Jrise), sunset: fromJ(Jset) };
+  }
+
+  // ---------------------------------------------------------------- UI helpers
+  let toastTimer = null;
+  function toast(msg, ms = 2600) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), ms);
+  }
+
+  function currentResort() { return state.resortById[state.resortId]; }
+
+  function resortAt(lng, lat) {
+    return state.resorts.find((r) => inBbox(lng, lat, r.bbox, 0.005)) || null;
+  }
+
+  function originPoint() {
+    if (state.pos && Date.now() - state.pos.t < 120000) return { lng: state.pos.lng, lat: state.pos.lat, label: "我的位置" };
+    const c = map.getCenter();
+    return { lng: c.lng, lat: c.lat, label: "地图中心（开启 GPS 后按你的位置排序）" };
+  }
+
+  // ---------------------------------------------------------------- theme
+  const mqDark = window.matchMedia("(prefers-color-scheme: dark)");
+  const resolvedTheme = () => (settings.theme === "auto" ? (mqDark.matches ? "dark" : "light") : settings.theme);
+
+  const PAL = {
+    light: {
+      bg: "#edf2f7", casing: "#ffffff", halo: "#ffffff", easy: "#16a34a", inter: "#2563eb", adv: "#111827", exp: "#991b1b",
+      expDash: "#111827", unk: "#64748b", lift: "#dc2626", liftCasing: "#ffffff", liftText: "#b91c1c", poiText: "#0f2744",
+      lEasy: "#14532d", lInter: "#1e3a8a", lAdv: "#0f172a", lExp: "#7f1d1d", lUnk: "#334155",
+      area: 0.3, topoOpacity: 0.5, topoBright: 1, track: "#e11d48", target: "#f59e0b", pinText: "#0f172a"
+    },
+    dark: {
+      bg: "#0b1220", casing: "#020617", halo: "#020617", easy: "#22c55e", inter: "#3b82f6", adv: "#e2e8f0", exp: "#f87171",
+      expDash: "#0b1220", unk: "#94a3b8", lift: "#f87171", liftCasing: "#020617", liftText: "#fca5a5", poiText: "#e2e8f0",
+      lEasy: "#86efac", lInter: "#93c5fd", lAdv: "#f8fafc", lExp: "#fca5a5", lUnk: "#cbd5e1",
+      area: 0.16, topoOpacity: 0.55, topoBright: 0.5, track: "#fb7185", target: "#fbbf24", pinText: "#f8fafc"
+    }
+  };
+  const diffExpr = (e, i, a, x, u) => ["match", ["get", "difficulty"], ["novice", "easy"], e, "intermediate", i, "advanced", a, "expert", x, u];
+
+  function applyTheme() {
+    const t = resolvedTheme();
+    document.documentElement.dataset.theme = t;
+    $("meta-theme-color").content = t === "dark" ? "#0b1220" : "#0f2744";
+    if (!mapReady) return;
+    const p = PAL[t];
+    const set = (id, prop, val) => { if (map.getLayer(id)) map.setPaintProperty(id, prop, val); };
+    set("bg", "background-color", p.bg);
+    set("topo", "raster-opacity", p.topoOpacity);
+    set("topo", "raster-brightness-max", p.topoBright);
+    set("runs-area", "fill-color", diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk));
+    set("runs-area", "fill-opacity", p.area);
+    set("runs-casing", "line-color", p.casing);
+    set("runs-line", "line-color", diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk));
+    set("runs-expert-dash", "line-color", p.expDash);
+    set("lifts-casing", "line-color", p.liftCasing);
+    set("lifts-line", "line-color", p.lift);
+    set("lift-base", "circle-color", p.lift);
+    set("lift-base", "circle-stroke-color", p.liftCasing);
+    set("runs-labels", "text-color", diffExpr(p.lEasy, p.lInter, p.lAdv, p.lExp, p.lUnk));
+    set("runs-labels", "text-halo-color", p.halo);
+    set("lifts-labels", "text-color", p.liftText);
+    set("lifts-labels", "text-halo-color", p.halo);
+    set("pois-labels", "text-color", p.poiText);
+    set("pois-labels", "text-halo-color", p.halo);
+    set("pois-circle", "circle-stroke-color", p.casing);
+    set("pins-labels", "text-color", p.pinText);
+    set("pins-labels", "text-halo-color", p.halo);
+    set("track-line", "line-color", p.track);
+    set("target-line", "line-color", p.target);
+  }
+  mqDark.addEventListener("change", () => { if (settings.theme === "auto") applyTheme(); });
+
+  // ---------------------------------------------------------------- map style
+  function buildStyle() {
+    const p = PAL.light;
+    const glyphs = new URL("./vendor/glyphs/", location.href).href + "{fontstack}/{range}.pbf";
+    const empty = () => ({ type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    const lineOnly = ["==", ["geometry-type"], "LineString"];
+    return {
       version: 8,
-      glyphs: glyphsUrl,
+      glyphs,
       sources: {
-        opentopo: {
-          type: "raster",
-          tiles: ["https://a.tile.opentopomap.org/{z}/{x}/{y}.png"],
-          tileSize: 256,
-          maxzoom: 17
-        },
-        runs: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
-        lifts: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
-        pois: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
-        "gps-accuracy": { type: "geojson", data: { type: "FeatureCollection", features: [] } },
-        highlight: { type: "geojson", data: { type: "FeatureCollection", features: [] } }
+        topo: { type: "raster", tiles: ["https://a.tile.opentopomap.org/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 17 },
+        runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(),
+        track: empty(), target: empty(), accuracy: empty(), highlight: empty()
       },
       layers: [
-        {
-          id: "bg-snow",
-          type: "background",
-          paint: { "background-color": "#edf2f7" }
-        },
-        {
-          id: "topo-raster",
-          type: "raster",
-          source: "opentopo",
-          layout: { visibility: "none" },
-          paint: { "raster-opacity": 0.48 }
-        },
-        // Polygon ski areas / glades
-        {
-          id: "runs-area-fill",
-          type: "fill",
-          source: "runs",
-          filter: ["==", ["geometry-type"], "Polygon"],
-          paint: {
-            "fill-color": [
-              "match",
-              ["get", "difficulty"],
-              ["novice", "easy"], "#86efac",
-              "intermediate", "#93c5fd",
-              "advanced", "#94a3b8",
-              "expert", "#fca5a5",
-              "#cbd5e1"
-            ],
-            "fill-opacity": 0.35
-          }
-        },
-        // GPS accuracy ring
-        {
-          id: "gps-accuracy-fill",
-          type: "fill",
-          source: "gps-accuracy",
-          paint: {
-            "fill-color": "#2563eb",
-            "fill-opacity": 0.14
-          }
-        },
-        {
-          id: "gps-accuracy-outline",
-          type: "line",
-          source: "gps-accuracy",
-          paint: {
-            "line-color": "#2563eb",
-            "line-width": 1.2,
-            "line-opacity": 0.45
-          }
-        },
-        // White casing under ski runs for sunlight legibility
-        {
-          id: "runs-casing",
-          type: "line",
-          source: "runs",
-          filter: ["==", ["geometry-type"], "LineString"],
-          layout: { "line-join": "round", "line-cap": "round" },
-          paint: {
-            "line-color": "#ffffff",
-            "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.8, 15, 7.5],
-            "line-opacity": 0.9
-          }
-        },
-        // Ski runs colored by difficulty
-        {
-          id: "runs-line",
-          type: "line",
-          source: "runs",
-          filter: ["==", ["geometry-type"], "LineString"],
-          layout: { "line-join": "round", "line-cap": "round" },
-          paint: {
-            "line-color": [
-              "match",
-              ["get", "difficulty"],
-              ["novice", "easy"], "#16a34a",
-              "intermediate", "#2563eb",
-              "advanced", "#111827",
-              "expert", "#991b1b",
-              "#64748b"
-            ],
-            "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.6, 15, 4.4]
-          }
-        },
-        // Dashed overlay for expert (Double Black) runs so they pop visually
-        {
-          id: "runs-expert-dash",
-          type: "line",
-          source: "runs",
-          filter: ["all", ["==", ["geometry-type"], "LineString"], ["==", ["get", "difficulty"], "expert"]],
-          layout: { "line-join": "round", "line-cap": "butt" },
-          paint: {
-            "line-color": "#111827",
-            "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.6, 15, 4.4],
-            "line-dasharray": [2.2, 2.2]
-          }
-        },
-        // Selected / searched feature highlight
-        {
-          id: "highlight-line",
-          type: "line",
-          source: "highlight",
-          layout: { "line-join": "round", "line-cap": "round" },
-          paint: {
-            "line-color": "#f59e0b",
-            "line-width": 8,
-            "line-opacity": 0.85
-          }
-        },
-        // Lifts casing + bold red line
-        {
-          id: "lifts-casing",
-          type: "line",
-          source: "lifts",
-          layout: { "line-join": "round", "line-cap": "round" },
-          paint: {
-            "line-color": "#ffffff",
-            "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 15, 7.5]
-          }
-        },
-        {
-          id: "lifts-line",
-          type: "line",
-          source: "lifts",
-          layout: { "line-join": "round", "line-cap": "round" },
-          paint: {
-            "line-color": "#dc2626",
-            "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.2, 15, 4.2],
-            "line-dasharray": [4, 1.5]
-          }
-        },
-        // Run name labels (ASCII-safe offline Noto Sans Regular)
-        {
-          id: "runs-labels",
-          type: "symbol",
-          source: "runs",
-          minzoom: 13.0,
-          filter: ["all", ["==", ["geometry-type"], "LineString"], ["!=", ["get", "name"], ""]],
-          layout: {
-            "symbol-placement": "line",
-            "text-field": ["get", "name"],
-            "text-font": ["Noto Sans Regular"],
-            "text-size": ["interpolate", ["linear"], ["zoom"], 13, 10.5, 16, 13],
-            "text-max-angle": 35,
-            "symbol-spacing": 240
-          },
-          paint: {
-            "text-color": [
-              "match",
-              ["get", "difficulty"],
-              ["novice", "easy"], "#14532d",
-              "intermediate", "#1e3a8a",
-              "advanced", "#0f172a",
-              "expert", "#7f1d1d",
-              "#334155"
-            ],
-            "text-halo-color": "#ffffff",
-            "text-halo-width": 2
-          }
-        },
-        // Lift labels (Bold crimson)
-        {
-          id: "lifts-labels",
-          type: "symbol",
-          source: "lifts",
-          minzoom: 12.0,
-          filter: ["!=", ["get", "name"], ""],
-          layout: {
-            "symbol-placement": "line",
-            "text-field": ["get", "name"],
-            "text-font": ["Noto Sans Bold"],
-            "text-size": ["interpolate", ["linear"], ["zoom"], 12, 11, 15, 13.5],
-            "symbol-spacing": 260
-          },
-          paint: {
-            "text-color": "#b91c1c",
-            "text-halo-color": "#ffffff",
-            "text-halo-width": 2.2
-          }
-        },
-        // POI dots (peaks, lodges, patrol, lift stations)
-        {
-          id: "pois-circle",
-          type: "circle",
-          source: "pois",
-          minzoom: 12.2,
-          paint: {
-            "circle-radius": ["interpolate", ["linear"], ["zoom"], 12, 3.5, 15, 6],
-            "circle-color": [
-              "match",
-              ["get", "category"],
-              "peak", "#0f2744",
-              "lodge", "#d97706",
-              "patrol", "#dc2626",
-              "lift_station", "#b91c1c",
-              "#0f766e"
-            ],
-            "circle-stroke-color": "#ffffff",
-            "circle-stroke-width": 1.8
-          }
-        },
-        {
-          id: "pois-labels",
-          type: "symbol",
-          source: "pois",
-          minzoom: 13.2,
-          filter: ["!=", ["get", "name"], ""],
-          layout: {
-            "text-field": [
-              "case",
-              ["has", "ele_ft"],
-              ["concat", ["get", "name"], " (", ["to-string", ["get", "ele_ft"]], " ft)"],
-              ["get", "name"]
-            ],
-            "text-font": ["Noto Sans Bold"],
-            "text-size": 11.5,
-            "text-offset": [0, 1.15],
-            "text-anchor": "top"
-          },
-          paint: {
-            "text-color": "#0f2744",
-            "text-halo-color": "#ffffff",
-            "text-halo-width": 2
-          }
-        }
+        { id: "bg", type: "background", paint: { "background-color": p.bg } },
+        { id: "topo", type: "raster", source: "topo", layout: { visibility: "none" }, paint: { "raster-opacity": p.topoOpacity } },
+        { id: "runs-area", type: "fill", source: "runs", filter: ["==", ["geometry-type"], "Polygon"], paint: { "fill-color": diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk), "fill-opacity": p.area } },
+        { id: "accuracy-fill", type: "fill", source: "accuracy", paint: { "fill-color": "#2563eb", "fill-opacity": 0.13 } },
+        { id: "accuracy-line", type: "line", source: "accuracy", paint: { "line-color": "#2563eb", "line-width": 1.2, "line-opacity": 0.45 } },
+        { id: "runs-casing", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.casing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.8, 15, 7.5], "line-opacity": 0.9 } },
+        { id: "runs-line", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk), "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.6, 15, 4.4] } },
+        { id: "runs-expert-dash", type: "line", source: "runs", filter: ["all", lineOnly, ["==", ["get", "difficulty"], "expert"]], paint: { "line-color": p.expDash, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.6, 15, 4.4], "line-dasharray": [2.2, 2.2] } },
+        { id: "highlight", type: "line", source: "highlight", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": "#f59e0b", "line-width": 9, "line-opacity": 0.8 } },
+        { id: "track-line", type: "line", source: "track", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.track, "line-width": 3.5, "line-opacity": 0.9 } },
+        { id: "lifts-casing", type: "line", source: "lifts", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.liftCasing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 15, 7.5] } },
+        { id: "lifts-line", type: "line", source: "lifts", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.lift, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.2, 15, 4.2], "line-dasharray": [4, 1.5] } },
+        { id: "target-line", type: "line", source: "target", paint: { "line-color": p.target, "line-width": 3, "line-dasharray": [1.5, 1.5] } },
+        { id: "lift-base", type: "circle", source: "liftBases", minzoom: 12.5, paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12.5, 3, 16, 6.5], "circle-color": p.lift, "circle-stroke-color": p.liftCasing, "circle-stroke-width": 2 } },
+        { id: "runs-labels", type: "symbol", source: "runs", minzoom: 13, filter: ["all", lineOnly, ["!=", ["get", "name"], ""]], layout: { "symbol-placement": "line", "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": ["interpolate", ["linear"], ["zoom"], 13, 10.5, 16, 13], "text-max-angle": 35, "symbol-spacing": 240 }, paint: { "text-color": diffExpr(p.lEasy, p.lInter, p.lAdv, p.lExp, p.lUnk), "text-halo-color": p.halo, "text-halo-width": 2 } },
+        { id: "lifts-labels", type: "symbol", source: "lifts", minzoom: 12, filter: ["!=", ["get", "label"], ""], layout: { "symbol-placement": "line", "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 12, 11, 15, 13.5], "symbol-spacing": 260 }, paint: { "text-color": p.liftText, "text-halo-color": p.halo, "text-halo-width": 2.2 } },
+        { id: "pois-circle", type: "circle", source: "pois", minzoom: 12.5, filter: ["!=", ["get", "category"], "lift_station"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12.5, 3.5, 16, 6.5], "circle-color": ["match", ["get", "category"], "peak", "#0f2744", "lodge", "#d97706", "patrol", "#dc2626", "aed", "#dc2626", "toilets", "#0284c7", "parking", "#7c3aed", "#0f766e"], "circle-stroke-color": p.casing, "circle-stroke-width": 1.8 } },
+        { id: "pois-labels", type: "symbol", source: "pois", minzoom: 13.5, filter: ["all", ["!=", ["get", "name"], ""], ["!=", ["get", "category"], "lift_station"]], layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 11.5, "text-offset": [0, 1.1], "text-anchor": "top", "text-optional": true }, paint: { "text-color": p.poiText, "text-halo-color": p.halo, "text-halo-width": 2 } },
+        { id: "pins-circle", type: "circle", source: "pins", paint: { "circle-radius": 10, "circle-color": ["match", ["get", "type"], "meet", PIN_TYPES.meet.color, "parking", PIN_TYPES.parking.color, "food", PIN_TYPES.food.color, PIN_TYPES.custom.color], "circle-stroke-color": "#ffffff", "circle-stroke-width": 3 } },
+        { id: "pins-labels", type: "symbol", source: "pins", layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 13, "text-offset": [0, 1.35], "text-anchor": "top", "text-allow-overlap": true }, paint: { "text-color": p.pinText, "text-halo-color": p.halo, "text-halo-width": 2.4 } }
       ]
-    }
-  });
-
-  map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: "imperial" }), "bottom-left");
-
-  // Disable GPS auto-follow if the user manually pans the map
-  map.on("dragstart", () => {
-    if (state.followGps) {
-      state.followGps = false;
-      updateGpsButtonStyle();
-    }
-  });
-
-  map.on("rotate", () => {
-    const bearing = Math.abs(map.getBearing());
-    els.resetNorthBtn.classList.toggle("hidden", bearing < 4);
-  });
-
-  // Load local GeoJSON files
-  async function loadSkiData() {
-    try {
-      const [runs, lifts, pois] = await Promise.all([
-        fetch("./data/vail_runs.geojson").then((r) => r.json()),
-        fetch("./data/vail_lifts.geojson").then((r) => r.json()),
-        fetch("./data/vail_pois.geojson").then((r) => r.json())
-      ]);
-
-      state.runs = runs;
-      state.lifts = lifts;
-      state.pois = pois;
-
-      map.getSource("runs").setData(runs);
-      map.getSource("lifts").setData(lifts);
-      map.getSource("pois").setData(pois);
-
-      els.statRuns.textContent = runs.features.length;
-      els.statLifts.textContent = lifts.features.length;
-      els.statPois.textContent = pois.features.length;
-
-      buildSearchIndex(runs, lifts, pois);
-    } catch (err) {
-      console.error("Failed to load GeoJSON:", err);
-      els.offlineLabel.textContent = "数据加载失败";
-    }
-  }
-
-  function featureCenter(feature) {
-    const geom = feature.geometry;
-    if (!geom) return null;
-    if (geom.type === "Point") return geom.coordinates;
-    const pts = geom.type === "LineString" ? geom.coordinates : geom.coordinates[0];
-    if (!pts || !pts.length) return null;
-    const mid = pts[Math.floor(pts.length / 2)];
-    return mid;
-  }
-
-  function buildSearchIndex(runs, lifts, pois) {
-    const mapByKey = new Map();
-
-    for (const f of lifts.features) {
-      const name = (f.properties.name || "").trim();
-      if (!name) continue;
-      const key = "lift:" + name.toLowerCase();
-      if (!mapByKey.has(key)) {
-        mapByKey.set(key, {
-          name,
-          kind: "lift",
-          subtitle: `缆车 · ${f.properties.aerialway || "lift"}`,
-          feature: f,
-          center: featureCenter(f)
-        });
-      }
-    }
-
-    for (const f of runs.features) {
-      const name = (f.properties.name || "").trim();
-      if (!name) continue;
-      const diff = f.properties.difficulty || "unknown";
-      const key = "run:" + name.toLowerCase();
-      if (!mapByKey.has(key)) {
-        mapByKey.set(key, {
-          name,
-          kind: "run",
-          difficulty: diff,
-          subtitle: (DIFF_INFO[diff] || DIFF_INFO.unknown).label,
-          feature: f,
-          center: featureCenter(f)
-        });
-      }
-    }
-
-    for (const f of pois.features) {
-      const name = (f.properties.name || "").trim();
-      if (!name) continue;
-      const key = "poi:" + name.toLowerCase();
-      if (!mapByKey.has(key)) {
-        const ele = f.properties.ele_ft ? ` · ${f.properties.ele_ft} ft` : "";
-        mapByKey.set(key, {
-          name,
-          kind: "poi",
-          subtitle: `${f.properties.category}${ele}`,
-          feature: f,
-          center: featureCenter(f)
-        });
-      }
-    }
-
-    state.searchIndex = Array.from(mapByKey.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }
-
-  // Distance helper (Haversine in meters)
-  function distanceMeters(lon1, lat1, lon2, lat2) {
-    const R = 6371000;
-    const toRad = (d) => (d * Math.PI) / 180;
-    const dLat = toRad(lat2 - lat1);
-    const dLon = toRad(lon2 - lon1);
-    const a =
-      Math.sin(dLat / 2) ** 2 +
-      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  }
-
-  function formatDist(meters) {
-    if (meters < 300) return `${Math.round(meters)} m (${Math.round(meters * 3.28084)} ft)`;
-    const miles = meters / 1609.344;
-    return `${(meters / 1000).toFixed(2)} km (${miles.toFixed(2)} mi)`;
-  }
-
-  function showFeatureCard(feature, kind) {
-    const p = feature.properties || {};
-    const name = p.name || (kind === "lift" ? "Unnamed Lift" : kind === "poi" ? p.category : "Unnamed Trail");
-    els.featureTitle.textContent = name;
-
-    const parts = [];
-    if (kind === "run") {
-      const info = DIFF_INFO[p.difficulty] || DIFF_INFO.unknown;
-      els.featureBadge.className = `diff-pill ${info.cls}`;
-      els.featureBadge.textContent = info.label;
-      if (p.grooming) parts.push(`压雪: ${p.grooming}`);
-      if (p.gladed === "yes") parts.push("树林道 (Gladed)");
-      if (p.piste_type && p.piste_type !== "downhill") parts.push(p.piste_type);
-    } else if (kind === "lift") {
-      els.featureBadge.className = "diff-pill lift";
-      els.featureBadge.textContent = "缆车 LIFT";
-      if (p.aerialway) parts.push(`类型: ${p.aerialway}`);
-      if (p.occupancy) parts.push(`${p.occupancy} 人座`);
-      if (p.bubble === "yes") parts.push("防风罩");
-      if (p.heating === "yes") parts.push("座椅加热");
-    } else {
-      els.featureBadge.className = "diff-pill poi";
-      els.featureBadge.textContent = (p.category || "POI").toUpperCase();
-      if (p.ele_ft) parts.push(`海拔: ${p.ele_ft.toLocaleString()} ft (${p.ele_m} m)`);
-    }
-
-    const center = featureCenter(feature);
-    if (state.lastPos && center) {
-      const d = distanceMeters(
-        state.lastPos.longitude,
-        state.lastPos.latitude,
-        center[0],
-        center[1]
-      );
-      parts.push(`距当前位置约 ${formatDist(d)}`);
-    }
-
-    els.featureMeta.textContent = parts.length ? parts.join(" · ") : "Vail Mountain (OSM 离线数据)";
-    els.featureCard.classList.remove("hidden");
-
-    // Highlight line on map if LineString
-    if (feature.geometry && feature.geometry.type === "LineString") {
-      map.getSource("highlight").setData({ type: "FeatureCollection", features: [feature] });
-    } else {
-      map.getSource("highlight").setData({ type: "FeatureCollection", features: [] });
-    }
-  }
-
-  function clearFeatureCard() {
-    els.featureCard.classList.add("hidden");
-    const src = map.getSource("highlight");
-    if (src) src.setData({ type: "FeatureCollection", features: [] });
-  }
-
-  els.featureClose.addEventListener("click", clearFeatureCard);
-
-  // Map tap inspection
-  map.on("click", (e) => {
-    const hits = map.queryRenderedFeatures(e.point, {
-      layers: ["lifts-line", "runs-line", "pois-circle", "runs-area-fill"]
-    });
-    if (!hits.length) {
-      clearFeatureCard();
-      return;
-    }
-    const top = hits[0];
-    const layerId = top.layer.id;
-    const kind = layerId.startsWith("lifts") ? "lift" : layerId.startsWith("pois") ? "poi" : "run";
-    showFeatureCard(top, kind);
-  });
-
-  // Difficulty filter chips
-  function applyDifficultyFilter(filterKey) {
-    state.activeFilter = filterKey;
-    const baseLine = ["==", ["geometry-type"], "LineString"];
-    const basePoly = ["==", ["geometry-type"], "Polygon"];
-
-    let diffExpr = null;
-    if (filterKey === "green") diffExpr = ["in", ["get", "difficulty"], ["literal", ["novice", "easy"]]];
-    else if (filterKey === "blue") diffExpr = ["==", ["get", "difficulty"], "intermediate"];
-    else if (filterKey === "black") diffExpr = ["==", ["get", "difficulty"], "advanced"];
-    else if (filterKey === "double-black") diffExpr = ["==", ["get", "difficulty"], "expert"];
-
-    const lineFilter = diffExpr ? ["all", baseLine, diffExpr] : baseLine;
-    const polyFilter = diffExpr ? ["all", basePoly, diffExpr] : basePoly;
-
-    map.setFilter("runs-casing", lineFilter);
-    map.setFilter("runs-line", lineFilter);
-    map.setFilter("runs-area-fill", polyFilter);
-    map.setFilter("runs-labels", ["all", lineFilter, ["!=", ["get", "name"], ""]]);
-    map.setFilter(
-      "runs-expert-dash",
-      filterKey === "all" || filterKey === "double-black"
-        ? ["all", baseLine, ["==", ["get", "difficulty"], "expert"]]
-        : ["==", ["get", "difficulty"], "__none__"]
-    );
-  }
-
-  document.querySelectorAll(".chip[data-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".chip[data-filter]").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      applyDifficultyFilter(btn.dataset.filter);
-    });
-  });
-
-  document.querySelectorAll(".zone-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const z = ZONES[btn.dataset.zone];
-      if (!z) return;
-      state.followGps = false;
-      updateGpsButtonStyle();
-      map.flyTo({ center: z.center, zoom: z.zoom, bearing: 0, duration: 750 });
-    });
-  });
-
-  // Search box
-  function renderSearchResults(q) {
-    const term = q.trim().toLowerCase();
-    els.searchClear.classList.toggle("hidden", !term);
-    if (!term) {
-      els.searchResults.classList.add("hidden");
-      els.searchResults.innerHTML = "";
-      return;
-    }
-
-    const matches = state.searchIndex
-      .filter((item) => item.name.toLowerCase().includes(term))
-      .slice(0, 14);
-
-    if (!matches.length) {
-      els.searchResults.innerHTML = `<li><span class="search-item-sub">未找到匹配 "${q}" 的雪道或缆车</span></li>`;
-      els.searchResults.classList.remove("hidden");
-      return;
-    }
-
-    els.searchResults.innerHTML = matches
-      .map(
-        (m, idx) =>
-          `<li data-idx="${idx}"><span class="search-item-name">${escapeHtml(m.name)}</span><span class="search-item-sub">${escapeHtml(m.subtitle)}</span></li>`
-      )
-      .join("");
-    els.searchResults.classList.remove("hidden");
-
-    els.searchResults.querySelectorAll("li[data-idx]").forEach((li) => {
-      li.addEventListener("click", () => {
-        const item = matches[Number(li.dataset.idx)];
-        els.searchResults.classList.add("hidden");
-        els.searchInput.blur();
-        if (item.center) {
-          state.followGps = false;
-          updateGpsButtonStyle();
-          map.flyTo({ center: item.center, zoom: 15.2, duration: 700 });
-        }
-        showFeatureCard(item.feature, item.kind);
-      });
-    });
-  }
-
-  function escapeHtml(str) {
-    return str.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
-
-  els.searchInput.addEventListener("input", (e) => renderSearchResults(e.target.value));
-  els.searchClear.addEventListener("click", () => {
-    els.searchInput.value = "";
-    renderSearchResults("");
-  });
-
-  // GPS accuracy circle GeoJSON helper
-  function makeCirclePolygon(lon, lat, radiusMeters, steps = 40) {
-    const coords = [];
-    const latRad = (lat * Math.PI) / 180;
-    const degLat = radiusMeters / 111320;
-    const degLon = radiusMeters / (111320 * Math.cos(latRad));
-    for (let i = 0; i <= steps; i++) {
-      const a = (i / steps) * Math.PI * 2;
-      coords.push([lon + degLon * Math.cos(a), lat + degLat * Math.sin(a)]);
-    }
-    return {
-      type: "FeatureCollection",
-      features: [{ type: "Feature", geometry: { type: "Polygon", coordinates: [coords] }, properties: {} }]
     };
   }
 
-  function ensureGpsMarker(lon, lat) {
-    if (!state.gpsMarker) {
-      const root = document.createElement("div");
-      root.className = "gps-marker-root";
-      root.innerHTML = `<div class="gps-pulse"></div><div class="gps-cone"></div><div class="gps-dot"></div>`;
-      state.gpsConeEl = root.querySelector(".gps-cone");
-      state.gpsMarker = new maplibregl.Marker({ element: root, anchor: "center" })
-        .setLngLat([lon, lat])
-        .addTo(map);
+  function updatePoiLabelField() {
+    if (!mapReady) return;
+    const key = imperial() ? "ele_ft" : "ele_m";
+    const unit = imperial() ? " ft" : " m";
+    map.setLayoutProperty("pois-labels", "text-field", [
+      "case",
+      ["all", ["==", ["get", "category"], "peak"], ["!=", ["get", key], null]],
+      ["concat", ["get", "name"], " ", ["to-string", ["get", key]], unit],
+      ["get", "name"]
+    ]);
+  }
+
+  function applyPoiVisibility() {
+    if (!mapReady) return;
+    const v = settings.showPois ? "visible" : "none";
+    map.setLayoutProperty("pois-circle", "visibility", v);
+    map.setLayoutProperty("pois-labels", "visibility", v);
+  }
+
+  function applyTopo() {
+    if (mapReady) map.setLayoutProperty("topo", "visibility", settings.topo ? "visible" : "none");
+    $("topo-toggle-btn").textContent = settings.topo ? "隐藏等高线底图" : "显示等高线底图";
+  }
+
+  // ---------------------------------------------------------------- data
+  async function loadData(init) {
+    const getJson = (url, opts) => fetch(url, opts).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    state.meta = await getJson("./data/meta.json", init);
+
+    const runs = [], lifts = [], pois = [];
+    await Promise.all(state.resorts.map(async (r) => {
+      const [rr, ll, pp] = await Promise.all([
+        getJson(`./data/${r.id}_runs.geojson`, init),
+        getJson(`./data/${r.id}_lifts.geojson`, init),
+        getJson(`./data/${r.id}_pois.geojson`, init)
+      ]);
+      if (rr) runs.push(...rr.features);
+      if (ll) lifts.push(...ll.features);
+      if (pp) pois.push(...pp.features);
+    }));
+
+    state.byFid.clear();
+    for (const f of [...runs, ...lifts, ...pois]) {
+      f.bbox = bboxOf(geomCoords(f.geometry));
+      state.byFid.set(f.properties.fid, f);
+    }
+    for (const f of lifts) {
+      const n = f.properties.name || "";
+      f.properties.label = n.replace(/ Express Lift$/i, " Express").replace(/ Lift$/i, "");
+    }
+    state.runs = runs;
+    state.lifts = lifts;
+    state.pois = pois;
+
+    const fc = (features) => ({ type: "FeatureCollection", features });
+    // Strip bbox before handing to MapLibre (it expects GeoJSON bbox order, ours is fine but keep payload lean)
+    const clean = (arr) => arr.map((f) => ({ type: "Feature", properties: f.properties, geometry: f.geometry }));
+    map.getSource("runs").setData(fc(clean(runs)));
+    map.getSource("lifts").setData(fc(clean(lifts)));
+    map.getSource("pois").setData(fc(clean(pois)));
+    map.getSource("liftBases").setData(fc(lifts.map((f) => ({
+      type: "Feature",
+      properties: { fid: f.properties.fid, name: f.properties.label, resort: f.properties.resort },
+      geometry: { type: "Point", coordinates: f.geometry.coordinates[0] }
+    }))));
+
+    buildSearchIndex();
+    updateResortStats();
+  }
+
+  function buildSearchIndex() {
+    const seen = new Set();
+    const idx = [];
+    const add = (f, kind, sub) => {
+      const name = (f.properties.name || "").trim();
+      if (!name) return;
+      const key = `${f.properties.resort}:${kind}:${name.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      idx.push({ name, kind, sub, fid: f.properties.fid, resort: f.properties.resort });
+    };
+    for (const f of state.lifts) add(f, "lift", "🚡 " + (AERIALWAY[f.properties.aerialway] || "Lift"));
+    for (const f of state.runs) add(f, "run", (DIFF[f.properties.difficulty] || DIFF.unknown).label);
+    for (const f of state.pois) add(f, "poi", POI_CAT[f.properties.category] || f.properties.category);
+    state.searchIndex = idx.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  function updateResortStats() {
+    const rid = state.resortId;
+    const count = (arr) => arr.filter((f) => f.properties.resort === rid).length;
+    $("stat-runs").textContent = count(state.runs);
+    $("stat-lifts").textContent = count(state.lifts);
+    $("stat-pois").textContent = count(state.pois);
+    const m = state.meta && state.meta.resorts && state.meta.resorts[rid];
+    $("data-updated").textContent = m
+      ? `${currentResort().fullName} 雪道数据更新于 ${new Date(m.updated).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}（OpenStreetMap，每周自动刷新）`
+      : "雪道数据来自 OpenStreetMap";
+  }
+
+  // ---------------------------------------------------------------- resorts
+  function renderResortSelect() {
+    const sel = $("resort-select");
+    sel.innerHTML = state.resorts.map((r) => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("");
+    sel.value = state.resortId;
+    sel.addEventListener("change", () => switchResort(sel.value));
+  }
+
+  function renderZoneChips() {
+    const r = currentResort();
+    $("zone-chips").innerHTML = r.zones.map((z, i) => `<button class="chip zone" type="button" data-zone="${i}">${esc(z.name)}</button>`).join("");
+  }
+
+  $("zone-chips").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-zone]");
+    if (!btn) return;
+    const z = currentResort().zones[Number(btn.dataset.zone)];
+    state.follow = false;
+    updateGpsButton();
+    map.flyTo({ center: z.center, zoom: z.zoom, bearing: 0, duration: 800 });
+  });
+
+  function resortMaxBounds(r) {
+    const [w, s, e, n] = r.bbox;
+    return [[w - 0.07, s - 0.05], [e + 0.07, n + 0.05]];
+  }
+
+  function switchResort(id, { fly = true, silent = false, center = null } = {}) {
+    const r = state.resortById[id];
+    if (!r) return;
+    const changed = id !== state.resortId;
+    state.resortId = id;
+    store.set("resort", id);
+    $("resort-select").value = id;
+    renderZoneChips();
+    updateResortStats();
+    updateSun();
+    if (!mapReady) return;
+    map.setMaxBounds(null);
+    const cam = { center: center || r.center, zoom: center ? Math.max(map.getZoom(), 14.5) : r.zoom, bearing: 0 };
+    const done = () => map.setMaxBounds(resortMaxBounds(r));
+    if (fly && changed) {
+      map.once("moveend", done);
+      map.flyTo({ ...cam, duration: 1400 });
     } else {
-      state.gpsMarker.setLngLat([lon, lat]);
+      map.jumpTo(cam);
+      done();
     }
+    if (changed && !silent) toast(`已切换到 ${r.fullName}`);
   }
 
-  function updateHeadingVisual(deg) {
-    if (deg == null || Number.isNaN(deg)) return;
-    const norm = ((deg % 360) + 360) % 360;
-    const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-    const dirLabel = dirs[Math.round(norm / 45) % 8];
-    els.valHeading.textContent = `${Math.round(norm)}° ${dirLabel}`;
-
-    if (state.gpsConeEl) {
-      state.gpsConeEl.classList.add("visible");
-      const mapBearing = map.getBearing();
-      state.gpsConeEl.style.transform = `rotate(${norm - mapBearing}deg)`;
-    }
-
-    if (state.headingUp && state.followGps) {
-      map.easeTo({ bearing: norm, duration: 250 });
-    }
+  function updateSun() {
+    const r = currentResort();
+    if (!r) return;
+    const { sunrise, sunset } = sunTimes(new Date(), r.center[1], r.center[0]);
+    const f = (d) => d.toLocaleTimeString("en-US", { timeZone: r.timezone, hour: "numeric", minute: "2-digit" });
+    $("sun-info").textContent = `☀️ 今日 ${r.name}：日出 ${f(sunrise)} · 日落 ${f(sunset)}（Mountain Time）`;
   }
 
-  function updateGpsButtonStyle() {
-    els.gpsBtn.classList.toggle("active", state.followGps);
-    els.gpsBtn.classList.toggle("tracking", state.watchId !== null && !state.followGps);
-  }
-
-  function onGpsPosition(pos) {
-    const c = pos.coords;
-    state.lastPos = c;
-
-    ensureGpsMarker(c.longitude, c.latitude);
-
-    const acc = Math.round(c.accuracy);
-    map.getSource("gps-accuracy").setData(makeCirclePolygon(c.longitude, c.latitude, Math.min(acc, 500)));
-
-    // Altitude in ft (matches Vail trail signs) & meters
-    if (typeof c.altitude === "number" && !Number.isNaN(c.altitude)) {
-      const ft = Math.round(c.altitude * 3.28084);
-      els.valAlt.textContent = `${ft.toLocaleString()} ft`;
-      els.valAltM.textContent = `${Math.round(c.altitude)} m`;
+  // ---------------------------------------------------------------- feature card
+  function describeFeature(f, kind) {
+    const p = f.properties || {};
+    const out = { badgeCls: "", badge: "", title: "", parts: [] };
+    if (kind === "run") {
+      const d = DIFF[p.difficulty] || DIFF.unknown;
+      out.badgeCls = d.cls;
+      out.badge = d.label;
+      out.title = p.name || "未命名雪道";
+      if (f.geometry.type === "LineString") out.parts.push(`长度 ${fmtDist(lineLength(f.geometry.coordinates))}`);
+      if (p.grooming) out.parts.push(`压雪 ${p.grooming}`);
+      if (p.gladed === "yes") out.parts.push("树林道 Glades");
+      if (p.piste_type && p.piste_type !== "downhill") out.parts.push(p.piste_type);
+    } else if (kind === "lift") {
+      out.badgeCls = "lift";
+      out.badge = "🚡 LIFT";
+      out.title = p.name || "未命名缆车";
+      out.parts.push(AERIALWAY[p.aerialway] || p.aerialway);
+      const len = lineLength(f.geometry.coordinates);
+      out.parts.push(`长度 ${fmtDist(len)}`);
+      if (p.occupancy) out.parts.push(`${p.occupancy} 人座`);
+      if (p.bubble === "yes") out.parts.push("防风罩");
+      if (p.heating === "yes") out.parts.push("座椅加热");
+      if (p.duration) out.parts.push(`约 ${p.duration} 分钟`);
+    } else if (kind === "pin") {
+      const t = PIN_TYPES[p.type] || PIN_TYPES.custom;
+      out.badgeCls = "pin";
+      out.badge = `${t.emoji} ${t.label}`;
+      out.title = p.name;
+      if (p.created) out.parts.push(`添加于 ${new Date(p.created).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`);
+      if (p.ele != null) out.parts.push(`海拔 ${fmtAlt(p.ele)}`);
     } else {
-      els.valAlt.textContent = "-- ft";
-      els.valAltM.textContent = "等待海拔信号";
+      out.badgeCls = "poi";
+      out.badge = POI_CAT[p.category] || p.category;
+      out.title = p.name || POI_CAT[p.category] || "地标";
+      if (p.ele_m != null) out.parts.push(`海拔 ${fmtAlt(p.ele_m)}`);
+    }
+    return out;
+  }
+
+  function showFeature(f, kind) {
+    state.selected = { f, kind };
+    const d = describeFeature(f, kind);
+    const badge = $("feature-badge");
+    badge.className = `diff-pill ${d.badgeCls}`;
+    badge.textContent = d.badge;
+    $("feature-title").textContent = d.title;
+
+    const anchor = featureAnchor(f);
+    if (state.pos && anchor) {
+      const dist = haversine(state.pos.lng, state.pos.lat, anchor[0], anchor[1]);
+      const b = bearing(state.pos.lng, state.pos.lat, anchor[0], anchor[1]);
+      const where = kind === "lift" ? "下站" : kind === "run" ? "入口" : "";
+      d.parts.push(`距${where} ${fmtDist(dist)} ${ARROWS[dirIndex(b)]}${DIRS_CN[dirIndex(b)]}`);
+    }
+    if (f.properties.resort && f.properties.resort !== state.resortId) {
+      d.parts.push(`位于 ${state.resortById[f.properties.resort]?.name}`);
+    }
+    $("feature-meta").textContent = d.parts.join(" · ");
+
+    $("feature-goto").textContent = kind === "lift" ? "🧭 去缆车下站" : kind === "run" ? "🧭 去雪道入口" : "🧭 导航过去";
+    $("feature-pin").textContent = kind === "pin" ? "📤 分享" : "📍 标记此处";
+    $("feature-extra").classList.toggle("hidden", kind !== "pin");
+    $("feature-card").classList.remove("hidden");
+
+    const hl = f.geometry.type === "LineString" ? [{ type: "Feature", properties: {}, geometry: f.geometry }] : [];
+    map.getSource("highlight").setData({ type: "FeatureCollection", features: hl });
+  }
+
+  function hideFeature() {
+    state.selected = null;
+    $("feature-card").classList.add("hidden");
+    if (mapReady) map.getSource("highlight").setData({ type: "FeatureCollection", features: [] });
+  }
+
+  $("feature-close").addEventListener("click", hideFeature);
+  $("feature-goto").addEventListener("click", () => {
+    if (!state.selected) return;
+    const { f, kind } = state.selected;
+    const a = featureAnchor(f);
+    const d = describeFeature(f, kind);
+    const ele = kind === "pin" ? f.properties.ele : f.properties.ele_m ?? null;
+    setTarget({ name: d.title, lng: a[0], lat: a[1], ele, note: kind === "lift" ? "下站" : kind === "run" ? "入口" : "" });
+  });
+  $("feature-pin").addEventListener("click", () => {
+    if (!state.selected) return;
+    const { f, kind } = state.selected;
+    if (kind === "pin") {
+      const pin = state.pins.find((p) => p.id === f.properties.pid);
+      if (pin) sharePin(pin);
+      return;
+    }
+    const a = featureAnchor(f);
+    openPinDialog({ lng: a[0], lat: a[1], source: describeFeature(f, kind).title, name: describeFeature(f, kind).title, ele: f.properties.ele_m ?? null });
+  });
+  $("feature-extra").addEventListener("click", () => {
+    if (state.selected?.kind === "pin") {
+      deletePin(state.selected.f.properties.pid);
+      hideFeature();
+    }
+  });
+
+  // ---------------------------------------------------------------- filter
+  function applyFilter(key) {
+    state.filter = key;
+    const line = ["==", ["geometry-type"], "LineString"];
+    const poly = ["==", ["geometry-type"], "Polygon"];
+    const d = {
+      green: ["in", ["get", "difficulty"], ["literal", ["novice", "easy"]]],
+      blue: ["==", ["get", "difficulty"], "intermediate"],
+      black: ["==", ["get", "difficulty"], "advanced"],
+      "double-black": ["==", ["get", "difficulty"], "expert"]
+    }[key];
+    const lf = d ? ["all", line, d] : line;
+    map.setFilter("runs-casing", lf);
+    map.setFilter("runs-line", lf);
+    map.setFilter("runs-area", d ? ["all", poly, d] : poly);
+    map.setFilter("runs-labels", ["all", lf, ["!=", ["get", "name"], ""]]);
+    map.setFilter("runs-expert-dash", ["all", line, ["==", ["get", "difficulty"], key === "all" || key === "double-black" ? "expert" : "__none__"]]);
+  }
+  document.querySelectorAll(".chip[data-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".chip[data-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+      applyFilter(btn.dataset.filter);
+    });
+  });
+
+  // ---------------------------------------------------------------- search
+  function renderSearch(q) {
+    const term = q.trim().toLowerCase();
+    $("search-clear").classList.toggle("hidden", !term);
+    const list = $("search-results");
+    if (!term) { list.classList.add("hidden"); list.innerHTML = ""; return; }
+    const cur = state.resortId;
+    const matches = state.searchIndex
+      .filter((it) => it.name.toLowerCase().includes(term))
+      .sort((a, b) => (a.resort === cur ? 0 : 1) - (b.resort === cur ? 0 : 1) || (a.name.toLowerCase().startsWith(term) ? 0 : 1) - (b.name.toLowerCase().startsWith(term) ? 0 : 1))
+      .slice(0, 20);
+    if (!matches.length) {
+      list.innerHTML = `<li><span class="search-item-sub">没有找到 “${esc(q)}”</span></li>`;
+    } else {
+      list.innerHTML = matches.map((m, i) => {
+        const other = m.resort !== cur ? ` · ${esc(state.resortById[m.resort]?.name || "")}` : "";
+        return `<li data-i="${i}" role="option"><span class="search-item-name">${esc(m.name)}</span><span class="search-item-sub">${esc(m.sub)}${other}</span></li>`;
+      }).join("");
+    }
+    list.classList.remove("hidden");
+    list.onclick = (e) => {
+      const li = e.target.closest("li[data-i]");
+      if (!li) return;
+      const m = matches[Number(li.dataset.i)];
+      list.classList.add("hidden");
+      $("search-input").blur();
+      focusFeature(m.fid, m.kind);
+    };
+  }
+
+  function focusFeature(fid, kind) {
+    const f = state.byFid.get(fid);
+    if (!f) return;
+    const a = featureAnchor(f);
+    state.follow = false;
+    updateGpsButton();
+    if (f.properties.resort !== state.resortId) {
+      switchResort(f.properties.resort, { fly: false, silent: true, center: a });
+    }
+    if (f.geometry.type === "LineString" && kind !== "lift") {
+      const b = f.bbox;
+      map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: { top: 170, bottom: 260, left: 40, right: 80 }, maxZoom: 16, duration: 700 });
+    } else {
+      map.flyTo({ center: a, zoom: Math.max(map.getZoom(), 15), duration: 700 });
+    }
+    showFeature(f, kind);
+  }
+
+  $("search-input").addEventListener("input", (e) => renderSearch(e.target.value));
+  $("search-clear").addEventListener("click", () => { $("search-input").value = ""; renderSearch(""); });
+
+  // ---------------------------------------------------------------- GPS
+  function circlePolygon(lng, lat, r, steps = 48) {
+    const coords = [];
+    const dLat = r / 110540;
+    const dLng = r / (111320 * Math.cos(toRad(lat)));
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * 2 * Math.PI;
+      coords.push([lng + dLng * Math.cos(a), lat + dLat * Math.sin(a)]);
+    }
+    return { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [coords] } }] };
+  }
+
+  function ensureMarker(lng, lat) {
+    if (!state.marker) {
+      const el = document.createElement("div");
+      el.className = "gps-marker-root";
+      el.innerHTML = '<div class="gps-pulse"></div><div class="gps-cone"></div><div class="gps-dot"></div>';
+      state.coneEl = el.querySelector(".gps-cone");
+      state.marker = new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([lng, lat]).addTo(map);
+    } else {
+      state.marker.setLngLat([lng, lat]);
+    }
+  }
+
+  function updateGpsButton() {
+    $("gps-btn").classList.toggle("active", state.follow);
+    $("gps-btn").classList.toggle("tracking", state.watchId !== null && !state.follow);
+  }
+
+  function startGps() {
+    if (state.watchId !== null) return;
+    if (!("geolocation" in navigator)) { toast("此设备不支持定位"); return; }
+    $("val-acc").textContent = "搜星中...";
+    $("val-gps-state").textContent = "高精度 GPS";
+    state.watchId = navigator.geolocation.watchPosition(onPosition, onGpsError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+    updateGpsButton();
+  }
+
+  function stopGps() {
+    if (state.watchId !== null) navigator.geolocation.clearWatch(state.watchId);
+    state.watchId = null;
+    state.follow = false;
+    $("val-gps-state").textContent = "GPS 已暂停";
+    updateGpsButton();
+  }
+
+  $("gps-btn").addEventListener("click", () => {
+    if (state.watchId === null) {
+      state.follow = true;
+      startGps();
+    } else if (!state.follow) {
+      state.follow = true;
+      if (state.pos) centerOnPos(true);
+    } else if (state.recording) {
+      toast("正在记录滑行，GPS 保持开启");
+    } else {
+      stopGps();
+    }
+    updateGpsButton();
+  });
+
+  function centerOnPos(fly) {
+    const p = state.pos;
+    if (!p) return;
+    const r = resortAt(p.lng, p.lat);
+    if (!r) {
+      state.follow = false;
+      updateGpsButton();
+      if (fly || !state.outsideWarned) toast(`你当前不在雪场范围内 (${p.lat.toFixed(3)}, ${p.lng.toFixed(3)})`);
+      state.outsideWarned = true;
+      return;
+    }
+    if (r.id !== state.resortId) {
+      switchResort(r.id, { fly: false, silent: true, center: [p.lng, p.lat] });
+    }
+    const opts = { center: [p.lng, p.lat], zoom: Math.max(map.getZoom(), 14.8) };
+    if (state.headingUp && state.heading != null) opts.bearing = state.heading;
+    fly ? map.flyTo({ ...opts, duration: 700 }) : map.easeTo({ ...opts, duration: 500 });
+  }
+
+  function onPosition(position) {
+    const c = position.coords;
+    const p = {
+      lng: c.longitude, lat: c.latitude, acc: c.accuracy,
+      alt: typeof c.altitude === "number" ? c.altitude : null,
+      altAcc: c.altitudeAccuracy, speed: typeof c.speed === "number" && c.speed >= 0 ? c.speed : null,
+      heading: typeof c.heading === "number" && !Number.isNaN(c.heading) ? c.heading : null,
+      t: position.timestamp || Date.now()
+    };
+    if (p.alt != null) state.altEma = state.altEma == null ? p.alt : state.altEma * 0.6 + p.alt * 0.4;
+    p.altSmooth = state.altEma;
+    state.pos = p;
+
+    ensureMarker(p.lng, p.lat);
+    map.getSource("accuracy").setData(circlePolygon(p.lng, p.lat, Math.min(p.acc, 300)));
+
+    $("val-alt").textContent = fmtAlt(p.alt);
+    $("val-alt-sub").textContent = p.alt == null ? "等待海拔" : fmtAltSecondary(p.alt);
+    $("val-acc").textContent = `±${Math.round(p.acc)} m`;
+    const r = resortAt(p.lng, p.lat);
+    $("val-gps-state").textContent = r ? `在 ${r.name}` : "不在雪场内";
+    $("val-speed").textContent = p.speed != null ? fmtSpeed(p.speed) : "--";
+
+    if (!state.compass && p.heading != null && (p.speed || 0) > 0.8) {
+      state.heading = p.heading;
+      updateHeadingUI();
     }
 
-    els.valAcc.textContent = `±${acc} m`;
-    const inVail =
-      c.latitude >= 39.54 && c.latitude <= 39.67 && c.longitude >= -106.45 && c.longitude <= -106.26;
-    els.valGpsState.textContent = inVail ? "在 Vail 雪场内" : "已定位 (非雪场区)";
-
-    if (typeof c.speed === "number" && c.speed >= 0) {
-      const mph = c.speed * 2.23694;
-      els.valSpeed.textContent = `${mph.toFixed(1)} mph`;
+    if (r && r.id !== state.resortId && settings.autoSwitch) {
+      switchResort(r.id, { fly: false, silent: true, center: [p.lng, p.lat] });
+      toast(`📍 检测到你在 ${r.fullName}，已自动切换`);
     }
 
-    if (!state.compassEnabled && typeof c.heading === "number" && !Number.isNaN(c.heading) && c.speed > 0.8) {
-      updateHeadingVisual(c.heading);
-    }
-
-    if (state.followGps) {
-      if (inVail) {
-        map.easeTo({ center: [c.longitude, c.latitude], zoom: Math.max(map.getZoom(), 14.8), duration: 500 });
-      } else {
-        // If user is testing from home far away from Vail, show toast status without leaving Vail bounds
-        els.valGpsState.textContent = `GPS 正常 (${c.latitude.toFixed(3)}, ${c.longitude.toFixed(3)})`;
-        state.followGps = false;
-        updateGpsButtonStyle();
-      }
-    }
+    if (state.follow) centerOnPos(false);
+    updateWhere();
+    updateGuide();
+    if (state.recording) addTrackPoint(p);
+    if ($("sos-dialog").open) fillSos();
   }
 
   function onGpsError(err) {
-    els.valAcc.textContent = "定位失败";
-    if (err.code === 1) els.valGpsState.textContent = "请允许定位权限";
-    else if (err.code === 2) els.valGpsState.textContent = "无卫星信号";
-    else els.valGpsState.textContent = "定位超时";
-    state.followGps = false;
-    updateGpsButtonStyle();
+    $("val-acc").textContent = "定位失败";
+    $("val-gps-state").textContent = err.code === 1 ? "请允许定位权限" : err.code === 2 ? "暂无卫星信号" : "定位超时，重试中";
+    if (err.code === 1) {
+      state.follow = false;
+      stopGps();
+      toast("定位权限被拒绝：设置 → 隐私与安全性 → 定位服务 → Safari 网站");
+    }
   }
 
-  function toggleGps() {
-    if (!("geolocation" in navigator)) {
-      els.valAcc.textContent = "不支持 GPS";
-      return;
-    }
+  // Which run / lift am I on?
+  function locateOnMountain(lng, lat) {
+    let best = null;
+    const pad = 0.0015;
+    const check = (f, kind, limit) => {
+      if (!inBbox(lng, lat, f.bbox, pad)) return;
+      let d;
+      if (f.geometry.type === "Polygon") d = pointInRing(lng, lat, f.geometry.coordinates[0]) ? 0 : distToLine(lng, lat, f.geometry.coordinates[0]);
+      else d = distToLine(lng, lat, f.geometry.coordinates);
+      if (d <= limit && (!best || d < best.d || (best.kind === "run" && !best.f.properties.name && f.properties.name && d < best.d + 10))) best = { f, kind, d };
+    };
+    for (const f of state.lifts) check(f, "lift", 25);
+    for (const f of state.runs) check(f, "run", 40);
+    return best;
+  }
 
-    if (state.watchId === null) {
-      els.valAcc.textContent = "搜星中...";
-      els.valGpsState.textContent = "高精度 GPS";
-      state.followGps = true;
-      updateGpsButtonStyle();
-      state.watchId = navigator.geolocation.watchPosition(onGpsPosition, onGpsError, {
-        enableHighAccuracy: true,
-        maximumAge: 2000,
-        timeout: 15000
-      });
-    } else if (!state.followGps) {
-      state.followGps = true;
-      updateGpsButtonStyle();
-      if (state.lastPos) {
-        const c = state.lastPos;
-        const inVail =
-          c.latitude >= 39.54 && c.latitude <= 39.67 && c.longitude >= -106.45 && c.longitude <= -106.26;
-        if (inVail) {
-          map.flyTo({ center: [c.longitude, c.latitude], zoom: Math.max(map.getZoom(), 15), duration: 600 });
-        } else {
-          els.valGpsState.textContent = `GPS 正常 (${c.latitude.toFixed(3)}, ${c.longitude.toFixed(3)})`;
-          state.followGps = false;
-          updateGpsButtonStyle();
-        }
-      }
+  function nearestLiftBase(lng, lat) {
+    let best = null;
+    for (const f of state.lifts) {
+      if (!f.properties.name || f.properties.aerialway === "magic_carpet") continue;
+      const [x, y] = f.geometry.coordinates[0];
+      const d = haversine(lng, lat, x, y);
+      if (!best || d < best.d) best = { f, d };
+    }
+    return best;
+  }
+
+  function updateWhere() {
+    const p = state.pos;
+    if (!p) return;
+    const hit = locateOnMountain(p.lng, p.lat);
+    let text;
+    if (hit && hit.kind === "lift") {
+      text = `🚡 ${hit.f.properties.name || "缆车"}`;
+    } else if (hit) {
+      const d = DIFF[hit.f.properties.difficulty] || DIFF.unknown;
+      text = `⛷ ${hit.f.properties.name || "未命名雪道"} ${d.sym}`;
     } else {
-      // Turn off GPS watch to save battery
-      navigator.geolocation.clearWatch(state.watchId);
-      state.watchId = null;
-      state.followGps = false;
-      els.valGpsState.textContent = "GPS 已暂停";
-      updateGpsButtonStyle();
+      const lb = nearestLiftBase(p.lng, p.lat);
+      text = lb && lb.d < 5000 ? `最近缆车：${lb.f.properties.label} · ${fmtDist(lb.d)}` : "📍 不在雪道上";
     }
+    state.whereText = text;
+    $("where-text").textContent = text;
   }
 
-  els.gpsBtn.addEventListener("click", toggleGps);
-
-  // iOS Compass (DeviceOrientationEvent)
-  function handleOrientation(event) {
-    let heading = null;
-    if (typeof event.webkitCompassHeading === "number") {
-      // iOS Safari provides true magnetic compass heading directly
-      heading = event.webkitCompassHeading;
-    } else if (event.absolute && typeof event.alpha === "number") {
-      heading = 360 - event.alpha;
-    } else if (typeof event.alpha === "number") {
-      heading = 360 - event.alpha;
+  // ---------------------------------------------------------------- compass / heading
+  function updateHeadingUI() {
+    const h = state.heading;
+    if (h == null) return;
+    const n = ((h % 360) + 360) % 360;
+    $("val-heading").textContent = `${Math.round(n)}° ${DIRS_EN[dirIndex(n)]}`;
+    if (state.coneEl) {
+      state.coneEl.classList.add("visible");
+      state.coneEl.style.transform = `rotate(${n - map.getBearing()}deg)`;
     }
-    if (heading !== null) {
-      state.compassHeading = heading;
-      updateHeadingVisual(heading);
-    }
-  }
-
-  async function toggleCompass() {
-    if (state.compassEnabled) {
-      // Second tap toggles map heading-up rotation; third tap turns off
-      if (!state.headingUp) {
-        state.headingUp = true;
-        els.compassBtn.classList.add("tracking");
-        els.compassBtn.querySelector("span").textContent = "车头朝上";
-      } else {
-        window.removeEventListener("deviceorientation", handleOrientation);
-        window.removeEventListener("deviceorientationabsolute", handleOrientation);
-        state.compassEnabled = false;
-        state.headingUp = false;
-        els.compassBtn.classList.remove("active", "tracking");
-        els.compassBtn.querySelector("span").textContent = "朝向";
-        if (state.gpsConeEl) state.gpsConeEl.classList.remove("visible");
-        map.easeTo({ bearing: 0, duration: 300 });
-      }
-      return;
-    }
-
-    if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-      try {
-        const res = await DeviceOrientationEvent.requestPermission();
-        if (res !== "granted") {
-          els.valHeading.textContent = "未授权";
-          return;
-        }
-      } catch (err) {
-        console.warn("Compass permission denied/error:", err);
-        els.valHeading.textContent = "需 HTTPS";
-        return;
+    if (state.headingUp && Date.now() - state.lastHeadingEase > 300) {
+      const diff = Math.abs(((n - map.getBearing() + 540) % 360) - 180);
+      if (diff > 3) {
+        state.lastHeadingEase = Date.now();
+        map.easeTo({ bearing: n, duration: 280, center: state.follow && state.pos ? [state.pos.lng, state.pos.lat] : undefined });
       }
     }
-
-    window.addEventListener("deviceorientation", handleOrientation, true);
-    window.addEventListener("deviceorientationabsolute", handleOrientation, true);
-    state.compassEnabled = true;
-    els.compassBtn.classList.add("active");
-    els.compassBtn.querySelector("span").textContent = "指南针开";
+    updateGuide();
   }
 
-  els.compassBtn.addEventListener("click", toggleCompass);
+  function onOrientation(e) {
+    let h = null;
+    if (typeof e.webkitCompassHeading === "number") h = e.webkitCompassHeading;
+    else if (typeof e.alpha === "number") h = 360 - e.alpha;
+    if (h == null) return;
+    // compensate for landscape screen orientation
+    const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+    state.heading = (h + so + 360) % 360;
+    updateHeadingUI();
+  }
 
-  // Toggle optional online topo raster layer
-  els.topoBtn.addEventListener("click", () => {
-    state.topoVisible = !state.topoVisible;
-    map.setLayoutProperty("topo-raster", "visibility", state.topoVisible ? "visible" : "none");
-    els.topoBtn.classList.toggle("active", state.topoVisible);
+  const orientationEvent = "ondeviceorientationabsolute" in window && typeof window.DeviceOrientationEvent?.requestPermission !== "function" ? "deviceorientationabsolute" : "deviceorientation";
+
+  $("compass-btn").addEventListener("click", async () => {
+    const btn = $("compass-btn");
+    if (!state.compass) {
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+        try {
+          if ((await DeviceOrientationEvent.requestPermission()) !== "granted") { toast("未授权指南针"); return; }
+        } catch { toast("指南针需要 HTTPS 与用户点击授权"); return; }
+      }
+      window.addEventListener(orientationEvent, onOrientation, true);
+      state.compass = true;
+      btn.classList.add("active");
+      $("compass-label").textContent = "指南针";
+      toast("指南针已开启 · 再点一次：地图跟随朝向");
+    } else if (!state.headingUp) {
+      state.headingUp = true;
+      btn.classList.remove("active");
+      btn.classList.add("tracking");
+      $("compass-label").textContent = "朝向上";
+    } else {
+      window.removeEventListener(orientationEvent, onOrientation, true);
+      state.compass = false;
+      state.headingUp = false;
+      state.heading = null;
+      btn.classList.remove("active", "tracking");
+      $("compass-label").textContent = "朝向";
+      state.coneEl?.classList.remove("visible");
+      $("val-heading").textContent = "--°";
+      map.easeTo({ bearing: 0, duration: 300 });
+    }
   });
 
-  els.resetNorthBtn.addEventListener("click", () => {
+  $("reset-north-btn").addEventListener("click", () => {
     state.headingUp = false;
+    if (state.compass) { $("compass-btn").classList.remove("tracking"); $("compass-btn").classList.add("active"); $("compass-label").textContent = "指南针"; }
     map.easeTo({ bearing: 0, pitch: 0, duration: 400 });
   });
 
-  // Service Worker registration & offline cache inspection
+  // ---------------------------------------------------------------- navigation target
+  function setTarget(t) {
+    state.target = t;
+    store.set("target", t);
+    hideFeature();
+    if (state.watchId === null) startGps();
+    updateGuide();
+    toast(`🧭 开始导航：${t.name}`);
+  }
+
+  function clearTarget() {
+    state.target = null;
+    store.set("target", null);
+    updateGuide();
+  }
+  $("guide-close").addEventListener("click", clearTarget);
+
+  function updateGuide() {
+    const t = state.target;
+    const bar = $("guide-bar");
+    if (!t) {
+      bar.classList.add("hidden");
+      if (mapReady) map.getSource("target").setData({ type: "FeatureCollection", features: [] });
+      return;
+    }
+    bar.classList.remove("hidden");
+    $("guide-title").textContent = `前往 ${t.name}${t.note ? " · " + t.note : ""}`;
+    const p = state.pos;
+    if (!p) {
+      $("guide-sub").textContent = "等待 GPS 定位...";
+      $("guide-arrow").style.transform = "rotate(-90deg)";
+      return;
+    }
+    const d = haversine(p.lng, p.lat, t.lng, t.lat);
+    const b = bearing(p.lng, p.lat, t.lng, t.lat);
+    const useHeading = state.heading != null && (state.compass || (p.speed || 0) > 0.8);
+    const rel = useHeading ? b - state.heading : b - map.getBearing();
+    $("guide-arrow").style.transform = `rotate(${rel - 90}deg)`;
+    const parts = [d < 25 ? "✅ 已到达附近" : fmtDist(d), `${ARROWS[dirIndex(b)]} ${DIRS_CN[dirIndex(b)]} ${Math.round(b)}°`];
+    if (t.ele != null && p.alt != null) parts.push(`高差 ${fmtDelta(t.ele - p.alt)}`);
+    if (!useHeading) parts.push("箭头相对地图");
+    $("guide-sub").textContent = parts.join(" · ");
+    map.getSource("target").setData({
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [[p.lng, p.lat], [t.lng, t.lat]] } }]
+    });
+  }
+
+  // ---------------------------------------------------------------- pins
+  function pinsFC() {
+    return {
+      type: "FeatureCollection",
+      features: state.pins.map((p) => ({
+        type: "Feature",
+        properties: { pid: p.id, name: p.name, type: p.type, created: p.created, ele: p.ele ?? null },
+        geometry: { type: "Point", coordinates: [p.lng, p.lat] }
+      }))
+    };
+  }
+  function savePins() {
+    store.set("pins", state.pins);
+    if (mapReady) map.getSource("pins").setData(pinsFC());
+  }
+  function addPin({ lng, lat, name, type, ele }) {
+    const pin = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), lng, lat, name, type, ele: ele ?? null, created: Date.now() };
+    state.pins.push(pin);
+    savePins();
+    return pin;
+  }
+  function deletePin(id) {
+    const pin = state.pins.find((p) => p.id === id);
+    if (!pin) return;
+    state.pins = state.pins.filter((p) => p.id !== id);
+    savePins();
+    if (state.target && state.target.pinId === id) clearTarget();
+    toast(`已删除：${pin.name}`);
+  }
+  function pinUrl(pin) {
+    return `${location.origin}${location.pathname}#pin=${pin.lat.toFixed(6)},${pin.lng.toFixed(6)},${pin.type},${encodeURIComponent(pin.name)}`;
+  }
+  async function sharePin(pin) {
+    const url = pinUrl(pin);
+    const text = `${(PIN_TYPES[pin.type] || PIN_TYPES.custom).emoji} ${pin.name}\n${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}\nApple 地图：https://maps.apple.com/?ll=${pin.lat},${pin.lng}&q=${encodeURIComponent(pin.name)}`;
+    if (navigator.share) {
+      try { await navigator.share({ title: pin.name, text, url }); return; } catch (e) { if (e.name === "AbortError") return; }
+    }
+    try { await navigator.clipboard.writeText(`${text}\n${url}`); toast("链接已复制，发给朋友打开即可看到这个标记"); } catch { prompt("复制这个链接：", url); }
+  }
+  function startTargetForPin(pin) {
+    setTarget({ name: pin.name, lng: pin.lng, lat: pin.lat, ele: pin.ele, pinId: pin.id });
+  }
+
+  function openPinDialog(opts = {}) {
+    let { lng, lat, source, name, ele } = opts;
+    if (lng == null) {
+      if (state.pos && Date.now() - state.pos.t < 120000) {
+        ({ lng, lat } = state.pos);
+        ele = state.pos.alt;
+        source = `我的位置（±${Math.round(state.pos.acc)} m）`;
+      } else {
+        const c = map.getCenter();
+        lng = c.lng; lat = c.lat;
+        source = "地图中心（未开启 GPS）";
+      }
+    }
+    state.pendingPin = { lng, lat, ele: ele ?? null };
+    $("pin-source").textContent = `位置：${source || "所选位置"} · ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    $("pin-name").value = name || "";
+    const form = $("pin-form");
+    form.ptype.value = opts.type || (name ? "custom" : "meet");
+    $("pin-dialog").showModal();
+  }
+
+  $("pin-btn").addEventListener("click", () => openPinDialog());
+  $("pin-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const pp = state.pendingPin;
+    if (!pp) return;
+    const type = $("pin-form").ptype.value || "meet";
+    const t = PIN_TYPES[type];
+    const name = $("pin-name").value.trim() || `${t.label} ${new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`;
+    const pin = addPin({ ...pp, name, type });
+    $("pin-dialog").close();
+    state.pendingPin = null;
+    if ($("pin-navigate").checked) startTargetForPin(pin); else toast(`${t.emoji} 已保存：${name}`);
+  });
+
+  // long-press to add pin
+  let lpTimer = null, lpPoint = null;
+  function cancelLongPress() { clearTimeout(lpTimer); lpTimer = null; }
+
+  // ---------------------------------------------------------------- nearby sheet
+  function renderNearby() {
+    const tab = state.nearbyTab;
+    document.querySelectorAll("#nearby-dialog .tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+    const list = $("nearby-list");
+    const trackPanel = $("track-panel");
+    const o = originPoint();
+    $("nearby-origin").textContent = `距离从：${o.label}`;
+    $("nearby-origin").classList.toggle("hidden", tab === "track");
+    trackPanel.classList.toggle("hidden", tab !== "track");
+    list.classList.toggle("hidden", tab === "track");
+    if (tab === "track") { renderTrackStats(); return; }
+
+    const distRow = (lng, lat) => {
+      const d = haversine(o.lng, o.lat, lng, lat);
+      const b = bearing(o.lng, o.lat, lng, lat);
+      return { d, html: `<span class="item-dist">${fmtDist(d)}<small>${ARROWS[dirIndex(b)]} ${DIRS_CN[dirIndex(b)]}</small></span>` };
+    };
+
+    let rows = [];
+    if (tab === "lifts") {
+      rows = state.lifts.filter((f) => f.properties.name).map((f) => {
+        const [x, y] = f.geometry.coordinates[0];
+        const dr = distRow(x, y);
+        const p = f.properties;
+        const sub = [AERIALWAY[p.aerialway] || p.aerialway, p.occupancy ? `${p.occupancy} 人` : "", "下站"].filter(Boolean).join(" · ");
+        return { d: dr.d, html: `<li><div class="item-main" data-act="focus" data-fid="${esc(p.fid)}" data-kind="lift"><span class="item-name">🚡 ${esc(p.name)}</span><span class="item-sub">${esc(sub)}</span></div>${dr.html}<div class="item-actions"><button type="button" data-act="go" data-fid="${esc(p.fid)}" data-kind="lift" aria-label="导航">🧭</button></div></li>` };
+      });
+    } else if (tab === "food") {
+      const icon = { lodge: "🍽", toilets: "🚻", parking: "🅿️", patrol: "⛑", aed: "❤️", peak: "🏔", viewpoint: "👀" };
+      rows = state.pois.filter((f) => f.properties.category !== "lift_station").map((f) => {
+        const p = f.properties;
+        const [x, y] = f.geometry.coordinates;
+        const dr = distRow(x, y);
+        const name = p.name || POI_CAT[p.category];
+        return { d: dr.d, html: `<li><div class="item-main" data-act="focus" data-fid="${esc(p.fid)}" data-kind="poi"><span class="item-name">${icon[p.category] || "📍"} ${esc(name)}</span><span class="item-sub">${esc(POI_CAT[p.category] || p.category)}${p.ele_m != null ? " · " + fmtAlt(p.ele_m) : ""}</span></div>${dr.html}<div class="item-actions"><button type="button" data-act="go" data-fid="${esc(p.fid)}" data-kind="poi" aria-label="导航">🧭</button></div></li>` };
+      });
+    } else if (tab === "pins") {
+      rows = state.pins.map((pin) => {
+        const t = PIN_TYPES[pin.type] || PIN_TYPES.custom;
+        const dr = distRow(pin.lng, pin.lat);
+        const when = new Date(pin.created).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        return { d: dr.d, html: `<li><div class="item-main" data-act="focus-pin" data-pid="${esc(pin.id)}"><span class="item-name">${t.emoji} ${esc(pin.name)}</span><span class="item-sub">${t.label} · ${when}</span></div>${dr.html}<div class="item-actions"><button type="button" data-act="go-pin" data-pid="${esc(pin.id)}" aria-label="导航">🧭</button><button type="button" data-act="share-pin" data-pid="${esc(pin.id)}" aria-label="分享">📤</button><button type="button" data-act="del-pin" data-pid="${esc(pin.id)}" aria-label="删除">🗑</button></div></li>` };
+      });
+    }
+    rows.sort((a, b) => a.d - b.d);
+    let html = rows.slice(0, 40).map((r) => r.html).join("");
+    if (tab === "pins") {
+      html = `<li><div class="item-main" data-act="new-pin"><span class="item-name">＋ 在当前位置添加标记</span><span class="item-sub">集合点、停车位、午餐地点...（也可以在地图上长按）</span></div></li>` + (html || "");
+      if (!state.pins.length) html += `<li class="empty">还没有标记。停好车后先标一个 🚗，和朋友约好地点就标一个 🚩。</li>`;
+    }
+    list.innerHTML = html || `<li class="empty">暂无数据</li>`;
+  }
+
+  $("nearby-list").addEventListener("click", (e) => {
+    const el = e.target.closest("[data-act]");
+    if (!el) return;
+    const act = el.dataset.act;
+    const dlg = $("nearby-dialog");
+    if (act === "focus") { dlg.close(); focusFeature(el.dataset.fid, el.dataset.kind); }
+    else if (act === "go") {
+      const f = state.byFid.get(el.dataset.fid);
+      if (!f) return;
+      const a = featureAnchor(f);
+      dlg.close();
+      setTarget({ name: f.properties.name || POI_CAT[f.properties.category], lng: a[0], lat: a[1], ele: f.properties.ele_m ?? null, note: el.dataset.kind === "lift" ? "下站" : "" });
+    } else if (act === "new-pin") { dlg.close(); openPinDialog(); }
+    else {
+      const pin = state.pins.find((p) => p.id === el.dataset.pid);
+      if (!pin) return;
+      if (act === "focus-pin") {
+        dlg.close();
+        const r = resortAt(pin.lng, pin.lat);
+        if (r && r.id !== state.resortId) switchResort(r.id, { fly: false, silent: true, center: [pin.lng, pin.lat] });
+        map.flyTo({ center: [pin.lng, pin.lat], zoom: Math.max(map.getZoom(), 15.5), duration: 700 });
+        showFeature(pinsFC().features.find((f) => f.properties.pid === pin.id), "pin");
+      } else if (act === "go-pin") { dlg.close(); startTargetForPin(pin); }
+      else if (act === "share-pin") sharePin(pin);
+      else if (act === "del-pin") { if (confirm(`删除标记 “${pin.name}”？`)) { deletePin(pin.id); renderNearby(); } }
+    }
+  });
+
+  document.querySelectorAll("#nearby-dialog .tab").forEach((b) => b.addEventListener("click", () => { state.nearbyTab = b.dataset.tab; renderNearby(); }));
+  $("nearby-btn").addEventListener("click", () => { renderNearby(); $("nearby-dialog").showModal(); });
+
+  // ---------------------------------------------------------------- track recording
+  function currentSegment() {
+    const segs = state.track.segments;
+    return segs[segs.length - 1];
+  }
+
+  function startRecording() {
+    const tr = state.track;
+    if (!tr.startedAt) tr.startedAt = Date.now();
+    tr.segments.push([]);
+    tr.run = { ref: null, down: 0, up: 0 };
+    state.recording = true;
+    state.recStart = Date.now();
+    state.follow = true;
+    startGps();
+    updateWakeLock();
+    updateTrackUI();
+    persistTrack(true);
+    toast("⏺ 开始记录滑行（保持 App 在前台）");
+  }
+
+  function stopRecording() {
+    const tr = state.track;
+    tr.activeMs += Date.now() - state.recStart;
+    if (tr.run.down >= 60) { tr.stats.runs += 1; tr.run.down = 0; }
+    state.recording = false;
+    updateWakeLock();
+    updateTrackUI();
+    persistTrack(true);
+    toast("⏹ 记录已暂停");
+  }
+
+  function addTrackPoint(p) {
+    if (p.acc > 35) return;
+    const tr = state.track;
+    const seg = currentSegment();
+    if (!seg) return;
+    const last = seg[seg.length - 1];
+    const alt = p.altSmooth;
+    if (last) {
+      const d = haversine(last[0], last[1], p.lng, p.lat);
+      const dt = (p.t - last[3]) / 1000;
+      if (d < 4 && dt < 15) return;
+      if (dt > 0 && d / dt > 45) return; // GPS glitch (>160 km/h)
+      tr.stats.dist += d;
+    }
+    if (alt != null) {
+      const run = tr.run;
+      if (run.ref == null) run.ref = alt;
+      const delta = alt - run.ref;
+      if (delta <= -4) {
+        tr.stats.vert += -delta;
+        run.down += -delta;
+        run.up = 0;
+        run.ref = alt;
+      } else if (delta >= 4) {
+        run.up += delta;
+        run.ref = alt;
+        if (run.up >= 40 && run.down >= 60) { tr.stats.runs += 1; run.down = 0; }
+      }
+      tr.stats.top = tr.stats.top == null ? alt : Math.max(tr.stats.top, alt);
+    }
+    if (p.speed != null && p.acc < 20 && p.speed < 40) tr.stats.maxSpd = Math.max(tr.stats.maxSpd, p.speed);
+    seg.push([+p.lng.toFixed(6), +p.lat.toFixed(6), alt != null ? +alt.toFixed(1) : null, p.t, p.speed != null ? +p.speed.toFixed(2) : null]);
+    updateTrackSource();
+    updateTrackUI();
+    persistTrack(false);
+  }
+
+  function persistTrack(force) {
+    if (force || Date.now() - state.lastPersist > 15000) {
+      state.lastPersist = Date.now();
+      store.set("track", state.track);
+    }
+  }
+
+  function updateTrackSource() {
+    if (!mapReady) return;
+    const feats = state.track.segments.filter((s) => s.length > 1).map((s) => ({
+      type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: s.map((pt) => [pt[0], pt[1]]) }
+    }));
+    map.getSource("track").setData({ type: "FeatureCollection", features: feats });
+  }
+
+  function trackDuration() {
+    return state.track.activeMs + (state.recording ? Date.now() - state.recStart : 0);
+  }
+
+  function renderTrackStats() {
+    const s = state.track.stats;
+    $("ts-dist").textContent = fmtDist(s.dist);
+    $("ts-vert").textContent = fmtAlt(s.vert);
+    $("ts-max").textContent = fmtSpeed(s.maxSpd);
+    $("ts-runs").textContent = s.runs + (state.track.run.down >= 60 ? 1 : 0);
+    $("ts-time").textContent = fmtDuration(trackDuration());
+    $("ts-top").textContent = fmtAlt(s.top);
+    $("track-toggle").textContent = state.recording ? "⏹ 暂停记录" : state.track.startedAt ? "⏺ 继续记录" : "⏺ 开始记录";
+  }
+
+  function updateTrackUI() {
+    const btn = $("track-btn");
+    btn.classList.toggle("recording", state.recording);
+    $("track-label").textContent = state.recording ? "记录中" : "记录";
+    const mini = $("track-mini");
+    if (state.recording) {
+      mini.classList.remove("hidden");
+      mini.textContent = `⏺ ${fmtDist(state.track.stats.dist)} · ↓${fmtAlt(state.track.stats.vert)}`;
+    } else mini.classList.add("hidden");
+    if ($("nearby-dialog").open && state.nearbyTab === "track") renderTrackStats();
+  }
+
+  $("track-btn").addEventListener("click", () => { state.nearbyTab = "track"; renderNearby(); $("nearby-dialog").showModal(); });
+  $("track-toggle").addEventListener("click", () => { state.recording ? stopRecording() : startRecording(); renderTrackStats(); });
+  $("track-clear").addEventListener("click", () => {
+    if (!confirm("清空全部滑行记录？")) return;
+    if (state.recording) stopRecording();
+    state.track = emptyTrack();
+    persistTrack(true);
+    updateTrackSource();
+    updateTrackUI();
+    renderTrackStats();
+  });
+  const exportTrack = () => {
+    const segs = state.track.segments.filter((s) => s.length > 1);
+    if (!segs.length) { toast("还没有轨迹可导出"); return; }
+    const name = `Ski ${new Date(state.track.startedAt || Date.now()).toLocaleDateString("en-CA")}`;
+    const body = segs.map((s) => `<trkseg>\n${s.map((pt) => `<trkpt lat="${pt[1]}" lon="${pt[0]}">${pt[2] != null ? `<ele>${pt[2]}</ele>` : ""}<time>${new Date(pt[3]).toISOString()}</time></trkpt>`).join("\n")}\n</trkseg>`).join("\n");
+    const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ski Map PWA" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${esc(name)}</name>\n${body}\n</trk>\n</gpx>\n`;
+    exportFile(`${name.replace(/\s+/g, "-")}.gpx`, "application/gpx+xml", gpx);
+  };
+  $("track-export").addEventListener("click", exportTrack);
+  $("export-track-btn").addEventListener("click", exportTrack);
+
+  setInterval(() => { if (state.recording) updateTrackUI(); }, 30000);
+
+  // ---------------------------------------------------------------- wake lock
+  async function updateWakeLock() {
+    const want = settings.wakeLock || state.recording;
+    if (!("wakeLock" in navigator)) return;
+    if (want && !state.wakeLock && document.visibilityState === "visible") {
+      try {
+        state.wakeLock = await navigator.wakeLock.request("screen");
+        state.wakeLock.addEventListener("release", () => { state.wakeLock = null; });
+      } catch { /* not allowed */ }
+    } else if (!want && state.wakeLock) {
+      state.wakeLock.release().catch(() => {});
+      state.wakeLock = null;
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      updateWakeLock();
+      updateSun();
+    } else {
+      persistTrack(true);
+    }
+  });
+
+  // ---------------------------------------------------------------- SOS
+  function fillSos() {
+    const p = state.pos;
+    if (!p) {
+      $("sos-coords").textContent = "正在定位...";
+      ["sos-dms", "sos-alt", "sos-near", "sos-acc"].forEach((id) => ($(id).textContent = "--"));
+      return;
+    }
+    $("sos-coords").textContent = `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;
+    $("sos-dms").textContent = `${toDMS(p.lat, "N", "S")} ${toDMS(p.lng, "E", "W")}`;
+    $("sos-alt").textContent = p.alt != null ? `${Math.round(p.alt * FT).toLocaleString()} ft / ${Math.round(p.alt)} m` : "--";
+    const r = resortAt(p.lng, p.lat);
+    $("sos-near").textContent = `${r ? r.name + " · " : ""}${state.whereText || "--"}`;
+    $("sos-acc").textContent = `±${Math.round(p.acc)} m · ${new Date(p.t).toLocaleTimeString("zh-CN")}`;
+  }
+  function sosText() {
+    const p = state.pos;
+    if (!p) return "正在定位，请稍候";
+    const r = resortAt(p.lng, p.lat);
+    return `SOS 我需要帮助\n位置: ${r ? r.fullName + " - " : ""}${state.whereText || ""}\n坐标: ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} (±${Math.round(p.acc)} m)\n海拔: ${p.alt != null ? Math.round(p.alt * FT) + " ft" : "--"}\nApple 地图: https://maps.apple.com/?ll=${p.lat},${p.lng}&q=SOS`;
+  }
+  $("sos-btn").addEventListener("click", () => { startGps(); fillSos(); $("sos-dialog").showModal(); });
+  $("sos-copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(sosText()); toast("已复制位置信息"); } catch { prompt("复制以下内容：", sosText()); }
+  });
+  $("sos-share").addEventListener("click", async () => {
+    if (navigator.share) { try { await navigator.share({ title: "SOS 位置", text: sosText() }); } catch { /* cancelled */ } }
+    else { try { await navigator.clipboard.writeText(sosText()); toast("已复制位置信息"); } catch { /* */ } }
+  });
+
+  // ---------------------------------------------------------------- export
+  async function exportFile(filename, mime, content) {
+    const file = new File([content], filename, { type: mime });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: filename }); return; } catch (e) { if (e.name === "AbortError") return; }
+    }
+    const url = URL.createObjectURL(file);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  $("export-pins-btn").addEventListener("click", () => {
+    if (!state.pins.length) { toast("还没有标记"); return; }
+    const wpts = state.pins.map((p) => `<wpt lat="${p.lat}" lon="${p.lng}">${p.ele != null ? `<ele>${p.ele.toFixed(1)}</ele>` : ""}<time>${new Date(p.created).toISOString()}</time><name>${esc(p.name)}</name><type>${esc((PIN_TYPES[p.type] || PIN_TYPES.custom).label)}</type></wpt>`).join("\n");
+    exportFile("ski-map-pins.gpx", "application/gpx+xml", `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ski Map PWA" xmlns="http://www.topografix.com/GPX/1/1">\n${wpts}\n</gpx>\n`);
+  });
+
+  $("export-data-btn").addEventListener("click", () => {
+    const rid = state.resortId;
+    const pick = (arr) => arr.filter((f) => f.properties.resort === rid).map((f) => ({ type: "Feature", properties: f.properties, geometry: f.geometry }));
+    const fc = { type: "FeatureCollection", features: [...pick(state.runs), ...pick(state.lifts), ...pick(state.pois)] };
+    exportFile(`${rid}-ski-map.geojson`, "application/geo+json", JSON.stringify(fc));
+  });
+
+  // ---------------------------------------------------------------- settings dialog
+  function syncSettingsUI() {
+    document.querySelectorAll('#theme-seg input').forEach((i) => (i.checked = i.value === settings.theme));
+    document.querySelectorAll('#units-seg input').forEach((i) => (i.checked = i.value === settings.units));
+    $("set-pois").checked = settings.showPois;
+    $("set-wakelock").checked = settings.wakeLock;
+    $("set-autoswitch").checked = settings.autoSwitch;
+    $("app-version").textContent = `v${APP_VERSION}`;
+  }
+
+  document.querySelectorAll('#theme-seg input').forEach((i) => i.addEventListener("change", () => { settings.theme = i.value; saveSettings(); applyTheme(); }));
+  document.querySelectorAll('#units-seg input').forEach((i) => i.addEventListener("change", () => {
+    settings.units = i.value;
+    saveSettings();
+    map.removeControl(scaleControl);
+    scaleControl = new maplibregl.ScaleControl({ maxWidth: 100, unit: imperial() ? "imperial" : "metric" });
+    map.addControl(scaleControl, "bottom-left");
+    updatePoiLabelField();
+    refreshUnitsUI();
+  }));
+  $("set-pois").addEventListener("change", (e) => { settings.showPois = e.target.checked; saveSettings(); applyPoiVisibility(); });
+  $("set-wakelock").addEventListener("change", (e) => {
+    settings.wakeLock = e.target.checked;
+    saveSettings();
+    if (settings.wakeLock && !("wakeLock" in navigator)) toast("当前 iOS 版本不支持屏幕常亮（需 iOS 16.4+）");
+    updateWakeLock();
+  });
+  $("set-autoswitch").addEventListener("change", (e) => { settings.autoSwitch = e.target.checked; saveSettings(); });
+
+  function refreshUnitsUI() {
+    if (state.pos) {
+      $("val-alt").textContent = fmtAlt(state.pos.alt);
+      $("val-alt-sub").textContent = fmtAltSecondary(state.pos.alt);
+      $("val-speed").textContent = state.pos.speed != null ? fmtSpeed(state.pos.speed) : "--";
+    }
+    updateWhere();
+    updateGuide();
+    updateTrackUI();
+    if (state.selected) showFeature(state.selected.f, state.selected.kind);
+  }
+
+  $("offline-btn").addEventListener("click", async () => {
+    syncSettingsUI();
+    updateResortStats();
+    updateSun();
+    await updateCacheStats();
+    $("info-dialog").showModal();
+  });
+
+  // generic dialog close + light dismiss
+  document.querySelectorAll("dialog").forEach((dlg) => {
+    dlg.addEventListener("click", (e) => {
+      if (e.target === dlg) dlg.close();
+      if (e.target.closest("[data-close]")) dlg.close();
+    });
+  });
+
+  // ---------------------------------------------------------------- data update / topo cache
+  $("check-update-btn").addEventListener("click", async () => {
+    if (!navigator.onLine) { toast("当前离线，连上网络后再检查"); return; }
+    const btn = $("check-update-btn");
+    btn.disabled = true;
+    btn.textContent = "检查中...";
+    try {
+      const before = JSON.stringify(state.meta);
+      await loadData({ cache: "no-store" });
+      toast(JSON.stringify(state.meta) !== before ? "✅ 雪道数据已更新到最新" : "✅ 已经是最新数据");
+      updateCacheStats();
+    } catch {
+      toast("检查失败，请稍后重试");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "检查雪道数据更新";
+    }
+  });
+
+  $("topo-toggle-btn").addEventListener("click", () => { settings.topo = !settings.topo; saveSettings(); applyTopo(); });
+
+  const lng2x = (lng, z) => Math.floor(((lng + 180) / 360) * 2 ** z);
+  const lat2y = (lat, z) => Math.floor(((1 - Math.log(Math.tan(toRad(lat)) + 1 / Math.cos(toRad(lat))) / Math.PI) / 2) * 2 ** z);
+
+  $("topo-cache-btn").addEventListener("click", async () => {
+    if (!navigator.onLine) { toast("需要联网（建议 Wi-Fi）"); return; }
+    const r = currentResort();
+    const [w, s, e, n] = r.bbox;
+    const urls = [];
+    for (let z = 12; z <= 15; z++) {
+      for (let x = lng2x(w, z); x <= lng2x(e, z); x++) {
+        for (let y = lat2y(n, z); y <= lat2y(s, z); y++) urls.push(`https://a.tile.opentopomap.org/${z}/${x}/${y}.png`);
+      }
+    }
+    if (!confirm(`下载 ${r.name} 等高线底图：${urls.length} 张瓦片（约 ${Math.round(urls.length * 0.025)} MB），继续？`)) return;
+    const btn = $("topo-cache-btn");
+    btn.disabled = true;
+    const cache = await caches.open("skimap-tiles");
+    let done = 0, failed = 0;
+    const worker = async () => {
+      while (urls.length) {
+        const url = urls.shift();
+        try {
+          if (!(await cache.match(url))) {
+            const resp = await fetch(url, { mode: "cors" });
+            if (resp.ok) await cache.put(url, resp); else failed++;
+            await new Promise((res) => setTimeout(res, 60));
+          }
+        } catch { failed++; }
+        done++;
+        $("topo-progress").textContent = `下载中 ${done} / ${done + urls.length}${failed ? ` · 失败 ${failed}` : ""}`;
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    $("topo-progress").textContent = `✅ ${r.name} 等高线已缓存（${done - failed} 张）${failed ? `，${failed} 张失败可重试` : ""}`;
+    btn.disabled = false;
+    if (!settings.topo) { settings.topo = true; saveSettings(); applyTopo(); }
+    updateCacheStats();
+  });
+
+  // ---------------------------------------------------------------- service worker
   async function updateCacheStats() {
     if (!("caches" in window)) return;
     try {
-      const names = await caches.keys();
-      let count = 0;
-      for (const name of names) {
-        const c = await caches.open(name);
-        const keys = await c.keys();
-        count += keys.length;
+      let shell = 0, tiles = 0;
+      for (const name of await caches.keys()) {
+        const n = (await (await caches.open(name)).keys()).length;
+        if (name.includes("tiles")) tiles += n; else shell += n;
       }
-      els.statCache.textContent = count;
-
+      $("stat-cache").textContent = shell + tiles;
       const offline = !navigator.onLine;
-      if (count >= 12) {
-        els.offlineBtn.classList.toggle("ready", !offline);
-        els.offlineBtn.classList.toggle("offline", offline);
-        els.offlineLabel.textContent = offline ? "离线运行中" : "离线就绪";
-        els.dialogSwStatus.textContent = offline
-          ? `当前无网络连接，但已从本地缓存加载全部 ${count} 个资源，GPS 定位与雪道地图均可正常使用。`
-          : `Service Worker 已激活并缓存 ${count} 个核心文件。现在即可开启飞行模式测试离线可用性！`;
+      const pill = $("offline-btn");
+      if (shell >= 15) {
+        pill.classList.toggle("ready", !offline);
+        pill.classList.toggle("offline", offline);
+        $("offline-label").textContent = offline ? "离线运行" : "离线就绪";
+        $("dialog-sw-status").textContent = offline
+          ? `📴 当前无网络，已从本地加载全部 ${shell} 个文件，地图 / 搜索 / GPS 均正常可用。`
+          : `✅ 已缓存 ${shell} 个核心文件${tiles ? ` + ${tiles} 张等高线瓦片` : ""}，可以开飞行模式测试。`;
       } else {
-        els.offlineLabel.textContent = "正在缓存...";
+        $("offline-label").textContent = "缓存中";
       }
-    } catch {
-      els.statCache.textContent = "--";
-    }
+    } catch { /* ignore */ }
   }
 
-  async function registerServiceWorker() {
+  async function registerSW() {
     if (!("serviceWorker" in navigator)) {
-      els.offlineLabel.textContent = "无 SW";
-      els.dialogSwStatus.textContent = "当前环境不支持 Service Worker（请通过 HTTPS 链接在 Safari 打开）。";
+      $("offline-label").textContent = "无离线";
+      $("dialog-sw-status").textContent = "当前浏览器不支持 Service Worker，请用 Safari 通过 HTTPS 打开。";
       return;
     }
-
     try {
       const reg = await navigator.serviceWorker.register("./sw.js");
-      if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+      const showUpdate = (w) => {
+        $("update-banner").classList.remove("hidden");
+        $("update-apply").onclick = () => w.postMessage({ type: "SKIP_WAITING" });
+      };
+      if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+      reg.addEventListener("updatefound", () => {
+        const w = reg.installing;
+        w?.addEventListener("statechange", () => {
+          if (w.state === "installed") navigator.serviceWorker.controller ? showUpdate(w) : updateCacheStats();
+        });
+      });
+      let reloading = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (reloading) return;
+        reloading = true;
+        location.reload();
+      });
       await navigator.serviceWorker.ready;
-      await updateCacheStats();
+      setTimeout(updateCacheStats, 800);
+      setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
     } catch (err) {
-      console.warn("SW registration failed:", err);
-      els.offlineLabel.textContent = "需 HTTPS";
-      els.dialogSwStatus.textContent = "离线缓存需要在 HTTPS 域名（如 GitHub Pages）下运行。";
+      console.warn("SW registration failed", err);
+      $("offline-label").textContent = "需 HTTPS";
     }
   }
-
   window.addEventListener("online", updateCacheStats);
   window.addEventListener("offline", updateCacheStats);
 
-  // Dialog controls
-  els.offlineBtn.addEventListener("click", async () => {
-    await updateCacheStats();
-    els.infoDialog.showModal();
-  });
-  els.dialogClose.addEventListener("click", () => els.infoDialog.close());
-  els.dialogOkBtn.addEventListener("click", () => els.infoDialog.close());
-  els.infoDialog.addEventListener("click", (e) => {
-    if (e.target === els.infoDialog) els.infoDialog.close();
+  $("refresh-cache-btn").addEventListener("click", async () => {
+    if (!navigator.onLine) { toast("离线状态下请勿清空缓存！"); return; }
+    if (!confirm("清空所有缓存并重新下载？（标记和轨迹不会丢失）")) return;
+    for (const k of await caches.keys()) await caches.delete(k);
+    for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+    location.reload();
   });
 
-  els.refreshCacheBtn.addEventListener("click", async () => {
-    if ("caches" in window) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map((k) => caches.delete(k)));
-    }
-    if ("serviceWorker" in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.unregister()));
-    }
-    window.location.reload();
-  });
+  // ---------------------------------------------------------------- install hint & deep links
+  function maybeShowInstallHint() {
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+    if (ios && !standalone && !store.get("installDismissed", false)) $("install-banner").classList.remove("hidden");
+    $("install-dismiss").addEventListener("click", () => { $("install-banner").classList.add("hidden"); store.set("installDismissed", true); });
+  }
 
-  // Boot
-  map.on("load", () => {
-    loadSkiData();
-    registerServiceWorker();
-  });
+  function handleHash() {
+    if (location.hash.length <= 1) return;
+    const params = new URLSearchParams(location.hash.slice(1));
+    const pin = params.get("pin");
+    const resort = params.get("resort");
+    if (resort && state.resortById[resort]) switchResort(resort, { fly: false, silent: true });
+    if (pin) {
+      const [lat, lng, type, ...rest] = pin.split(",");
+      const name = rest.join(",").trim() || "共享标记";
+      const la = parseFloat(lat), ln = parseFloat(lng);
+      if (Number.isFinite(la) && Number.isFinite(ln)) {
+        const exists = state.pins.find((p) => Math.abs(p.lat - la) < 1e-6 && Math.abs(p.lng - ln) < 1e-6);
+        if (exists || confirm(`添加朋友分享的标记 “${name}”？`)) {
+          const p = exists || addPin({ lng: ln, lat: la, name, type: PIN_TYPES[type] ? type : "meet" });
+          const r = resortAt(ln, la);
+          if (r) switchResort(r.id, { fly: false, silent: true, center: [ln, la] });
+          map.jumpTo({ center: [ln, la], zoom: 15.5 });
+          startTargetForPin(p);
+        }
+      }
+    }
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+
+  // ---------------------------------------------------------------- map setup
+  let scaleControl = null;
+
+  function setupMap() {
+    const r = currentResort();
+    map = new maplibregl.Map({
+      container: "map",
+      style: buildStyle(),
+      center: r.center,
+      zoom: r.zoom,
+      minZoom: 10.5,
+      maxZoom: 18,
+      maxBounds: resortMaxBounds(r),
+      attributionControl: false,
+      dragRotate: true,
+      pitchWithRotate: false,
+      localIdeographFontFamily: "'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif"
+    });
+    map.touchZoomRotate.enableRotation();
+    scaleControl = new maplibregl.ScaleControl({ maxWidth: 100, unit: imperial() ? "imperial" : "metric" });
+    map.addControl(scaleControl, "bottom-left");
+
+    map.on("dragstart", () => {
+      cancelLongPress();
+      if (state.follow) { state.follow = false; updateGpsButton(); }
+    });
+    map.on("rotate", () => {
+      $("reset-north-btn").classList.toggle("hidden", Math.abs(map.getBearing()) < 3);
+      if (state.coneEl && state.heading != null) state.coneEl.style.transform = `rotate(${state.heading - map.getBearing()}deg)`;
+      if (state.target) updateGuide();
+    });
+
+    map.on("click", (e) => {
+      if (state.suppressClick) { state.suppressClick = false; return; }
+      $("search-results").classList.add("hidden");
+      const box = [[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]];
+      const order = ["pins-circle", "pois-circle", "lift-base", "lifts-line", "runs-line", "runs-area"];
+      const layers = order.filter((id) => map.getLayer(id) && (map.getLayoutProperty(id, "visibility") || "visible") === "visible");
+      const hits = map.queryRenderedFeatures(box, { layers });
+      if (!hits.length) { hideFeature(); return; }
+      hits.sort((a, b) => order.indexOf(a.layer.id) - order.indexOf(b.layer.id));
+      const top = hits[0];
+      if (top.layer.id === "pins-circle") {
+        const f = pinsFC().features.find((x) => x.properties.pid === top.properties.pid);
+        if (f) showFeature(f, "pin");
+        return;
+      }
+      const f = state.byFid.get(top.properties.fid);
+      if (!f) return;
+      const kind = top.layer.id.startsWith("lift") ? "lift" : top.layer.id.startsWith("pois") ? "poi" : "run";
+      showFeature(f, kind);
+    });
+
+    // long-press (touch) and right-click (desktop) to drop a pin
+    map.on("touchstart", (e) => {
+      if (e.originalEvent.touches.length !== 1) { cancelLongPress(); return; }
+      lpPoint = e.point;
+      const ll = e.lngLat;
+      cancelLongPress();
+      lpTimer = setTimeout(() => {
+        lpTimer = null;
+        state.suppressClick = true;
+        navigator.vibrate?.(25);
+        openPinDialog({ lng: ll.lng, lat: ll.lat, source: "长按位置" });
+      }, 600);
+    });
+    map.on("touchmove", (e) => {
+      if (lpTimer && lpPoint && Math.hypot(e.point.x - lpPoint.x, e.point.y - lpPoint.y) > 10) cancelLongPress();
+    });
+    map.on("touchend", cancelLongPress);
+    map.on("touchcancel", cancelLongPress);
+    map.on("zoomstart", cancelLongPress);
+    map.on("contextmenu", (e) => openPinDialog({ lng: e.lngLat.lng, lat: e.lngLat.lat, source: "右键位置" }));
+
+    map.on("load", async () => {
+      mapReady = true;
+      applyTheme();
+      applyTopo();
+      applyPoiVisibility();
+      updatePoiLabelField();
+      map.getSource("pins").setData(pinsFC());
+      updateTrackSource();
+      await loadData();
+      handleHash();
+      updateGuide();
+      if (state.target) startGps();
+      registerSW();
+    });
+  }
+
+  // ---------------------------------------------------------------- boot
+  async function boot() {
+    applyTheme();
+    let cfg;
+    try {
+      cfg = await fetch("./resorts.json").then((r) => r.json());
+    } catch {
+      toast("无法加载雪场配置，请联网后重试");
+      return;
+    }
+    state.resorts = cfg.resorts;
+    state.resortById = Object.fromEntries(cfg.resorts.map((r) => [r.id, r]));
+    if (!state.resortById[state.resortId]) state.resortId = cfg.resorts[0].id;
+    renderResortSelect();
+    renderZoneChips();
+    updateSun();
+    syncSettingsUI();
+    updateTrackUI();
+    maybeShowInstallHint();
+    setupMap();
+  }
+
+  boot();
 })();
