@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Vail Ski Map — Offline GPS</title>
+
+  <!-- iOS PWA / Home Screen support -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Vail Map" />
+  <meta name="theme-color" content="#0f2744" />
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./vendor/maplibre-gl.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="map" role="application" aria-label="Vail Ski Resort Interactive Offline Map"></div>
+
+  <!-- Top HUD: Search & Offline Status -->
+  <header class="top-hud">
+    <div class="search-bar">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <input
+        id="search-input"
+        type="search"
+        placeholder="搜索雪道 / 缆车 / 餐厅 (如 Riva Ridge, Chair 4)..."
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="搜索雪道、缆车或地标"
+      />
+      <button id="search-clear" class="icon-btn hidden" type="button" aria-label="清空搜索">✕</button>
+      <button id="offline-btn" class="status-pill" type="button" aria-label="查看离线缓存与设置说明">
+        <span class="dot" id="offline-dot"></span>
+        <span id="offline-label">缓存中...</span>
+      </button>
+    </div>
+
+    <ul id="search-results" class="search-results hidden" role="listbox" aria-label="搜索结果"></ul>
+
+    <!-- Difficulty filter & zone quick-jump bar -->
+    <div class="chip-row" aria-label="雪道筛选与区域跳转">
+      <button class="chip active" data-filter="all" type="button">全部</button>
+      <button class="chip" data-filter="green" type="button"><span class="badge-green">●</span> 绿道</button>
+      <button class="chip" data-filter="blue" type="button"><span class="badge-blue">■</span> 蓝道</button>
+      <button class="chip" data-filter="black" type="button"><span class="badge-black">◆</span> 黑道</button>
+      <button class="chip" data-filter="double-black" type="button"><span class="badge-dblack">◆◆</span> 双黑</button>
+      <span class="chip-sep" aria-hidden="true"></span>
+      <button class="chip zone-chip" data-zone="front" type="button">Front Side</button>
+      <button class="chip zone-chip" data-zone="bowls" type="button">Back Bowls</button>
+      <button class="chip zone-chip" data-zone="bluesky" type="button">Blue Sky</button>
+    </div>
+  </header>
+
+  <!-- Right Floating Map Controls -->
+  <aside class="map-controls" aria-label="定位与地图控制">
+    <button id="gps-btn" class="fab" type="button" aria-label="开启或居中 GPS 定位" title="GPS 定位">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="3" fill="currentColor"/>
+        <path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <span>GPS</span>
+    </button>
+
+    <button id="compass-btn" class="fab" type="button" aria-label="开启指南针朝向" title="指南针朝向">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <polygon points="12,3 15.5,12 12,10.5 8.5,12" fill="#dc2626"/>
+        <polygon points="12,21 15.5,12 12,13.5 8.5,12" fill="#64748b"/>
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      </svg>
+      <span>朝向</span>
+    </button>
+
+    <button id="topo-btn" class="fab" type="button" aria-label="切换在线等高线底图" title="在线地形底图">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 18l5-8 4 5 3-4 6 7H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      </svg>
+      <span>地形</span>
+    </button>
+
+    <button id="reset-north-btn" class="fab hidden" type="button" aria-label="重置正北方向" title="重置正北">
+      <span class="north-n">N</span>
+      <span>正北</span>
+    </button>
+  </aside>
+
+  <!-- Bottom Telemetry & Selected Feature Card -->
+  <section class="bottom-dock">
+    <!-- Selected Trail / Lift / POI Detail Card -->
+    <div id="feature-card" class="feature-card hidden" aria-live="polite">
+      <div class="feature-header">
+        <div class="feature-title-wrap">
+          <span id="feature-badge" class="diff-pill"></span>
+          <h2 id="feature-title"></h2>
+        </div>
+        <button id="feature-close" class="icon-btn" type="button" aria-label="关闭详情">✕</button>
+      </div>
+      <p id="feature-meta" class="feature-meta"></p>
+    </div>
+
+    <!-- Compact Live GPS Telemetry Strip -->
+    <div class="telemetry-bar" id="telemetry-bar">
+      <div class="metric">
+        <span class="metric-label">海拔 ALT</span>
+        <span class="metric-value" id="val-alt">-- ft</span>
+        <span class="metric-sub" id="val-alt-m">-- m</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">精度 ACC</span>
+        <span class="metric-value" id="val-acc">未开启</span>
+        <span class="metric-sub" id="val-gps-state">点右侧 GPS</span>
+      </div>
+      <div class="metric">
+        <span class="metric-label">朝向 / 速度</span>
+        <span class="metric-value" id="val-heading">--°</span>
+        <span class="metric-sub" id="val-speed">0 mph</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Native Dialog for Offline Status & iPhone Setup Guide -->
+  <dialog id="info-dialog" class="info-dialog">
+    <div class="dialog-header">
+      <h2>离线状态与 iPhone 使用指南</h2>
+      <button id="dialog-close" class="icon-btn" type="button" aria-label="关闭弹窗">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="stat-grid">
+        <div class="stat-box">
+          <strong id="stat-runs">--</strong>
+          <span>雪道段</span>
+        </div>
+        <div class="stat-box">
+          <strong id="stat-lifts">--</strong>
+          <span>缆车线</span>
+        </div>
+        <div class="stat-box">
+          <strong id="stat-pois">--</strong>
+          <span>地标/峰顶</span>
+        </div>
+        <div class="stat-box">
+          <strong id="stat-cache">--</strong>
+          <span>已缓存文件</span>
+        </div>
+      </div>
+
+      <p id="dialog-sw-status" class="sw-note">正在检查 Service Worker 离线缓存状态...</p>
+
+      <h3>上山前准备（iPhone 必看）</h3>
+      <ol class="guide-list">
+        <li><strong>添加到主屏幕</strong>：在 Safari 点底部「分享」→「添加到主屏幕」，之后从桌面图标打开即可全屏离线运行。</li>
+        <li><strong>定位权限免重复弹窗</strong>：首次点右侧 <code>GPS</code> 允许后，去 iPhone「设置 → 隐私与安全性 → 定位服务 → Safari 浏览器网站」设为<strong>使用 App 期间</strong>。</li>
+        <li><strong>出发前一晚保活</strong>：在酒店连 Wi-Fi 打开一次本页面，确认右上角显示<strong>「离线就绪」</strong>（如需在线地形等高线，可打开「地形」按钮缩放浏览一遍让手机顺带缓存瓦片）。</li>
+        <li><strong>飞行模式实测</strong>：打开 iPhone 飞行模式，从主屏幕重新打开本 App，地图、雪道搜索与 GPS 红点/海拔均应正常可用（硬件 GPS 不依赖蜂窝网络）。</li>
+      </ol>
+
+      <div class="dialog-actions">
+        <button id="refresh-cache-btn" class="primary-btn" type="button">强制刷新离线缓存</button>
+        <button id="dialog-ok-btn" class="secondary-btn" type="button">知道了</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="./vendor/maplibre-gl.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
