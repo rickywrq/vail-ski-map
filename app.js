@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.3.0";
+  const APP_VERSION = "2.4.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -393,17 +393,20 @@
   function buildSearchIndex() {
     const seen = new Set();
     const idx = [];
-    const add = (f, kind, sub) => {
+    const add = (f, kind, sub, cls) => {
       const name = (f.properties.name || "").trim();
       if (!name) return;
       const key = `${f.properties.resort}:${kind}:${name.toLowerCase()}`;
       if (seen.has(key)) return;
       seen.add(key);
-      idx.push({ name, kind, sub, fid: f.properties.fid, resort: f.properties.resort });
+      idx.push({ name, kind, sub, cls, fid: f.properties.fid, resort: f.properties.resort });
     };
-    for (const f of state.lifts) add(f, "lift", "🚡 " + (AERIALWAY[f.properties.aerialway] || "Lift"));
-    for (const f of state.runs) add(f, "run", (DIFF[f.properties.difficulty] || DIFF.unknown).label);
-    for (const f of state.pois) add(f, "poi", POI_CAT[f.properties.category] || f.properties.category);
+    for (const f of state.lifts) add(f, "lift", "🚡 " + (AERIALWAY[f.properties.aerialway] || "Lift").split(" ")[0], "lift");
+    for (const f of state.runs) {
+      const d = DIFF[f.properties.difficulty] || DIFF.unknown;
+      add(f, "run", d.label.replace(/ (Novice|Easy)$/, ""), d.cls || "unknown");
+    }
+    for (const f of state.pois) add(f, "poi", POI_CAT[f.properties.category] || f.properties.category, `cat-${f.properties.category}`);
     state.searchIndex = idx.sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -620,8 +623,8 @@
       list.innerHTML = `<li><span class="search-item-sub">没有找到 “${esc(q)}”</span></li>`;
     } else {
       list.innerHTML = matches.map((m, i) => {
-        const other = m.resort !== cur ? ` · ${esc(state.resortById[m.resort]?.name || "")}` : "";
-        return `<li data-i="${i}" role="option"><span class="search-item-name">${esc(m.name)}</span><span class="search-item-sub">${esc(m.sub)}${other}</span></li>`;
+        const other = m.resort !== cur ? `<span class="search-item-resort">${esc(state.resortById[m.resort]?.name || "")}</span>` : "";
+        return `<li data-i="${i}" role="option"><span class="search-item-name">${esc(m.name)}</span><span class="search-item-tags">${other}<span class="diff-pill ${esc(m.cls)}">${esc(m.sub)}</span></span></li>`;
       }).join("");
     }
     list.classList.remove("hidden");
