@@ -111,15 +111,19 @@ button, input, select { font: inherit; color: inherit; }
 .search-item-tags { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .search-item-resort { font-size: 11px; color: var(--muted); }
 
-/* category colours shared by search tags (match map dot colours) */
+/* category colours shared by search tags & detail cards (match map icon badges) */
 .diff-pill.unknown { background: #64748b; }
-.diff-pill.cat-peak { background: #0f2744; }
-.diff-pill.cat-lodge { background: #d97706; }
-.diff-pill.cat-parking { background: #7c3aed; }
-.diff-pill.cat-patrol, .diff-pill.cat-aed { background: #dc2626; }
+.diff-pill.cat-peak { background: #57534e; }
+.diff-pill.cat-lodge { background: #ea580c; }
+.diff-pill.cat-parking { background: #6d28d9; }
+.diff-pill.cat-patrol, .diff-pill.cat-aed { background: #ffffff; color: #dc2626; box-shadow: inset 0 0 0 1.5px #dc2626; }
 .diff-pill.cat-toilets { background: #0284c7; }
-.diff-pill.cat-viewpoint, .diff-pill.cat-lift_station { background: #0f766e; }
-:root[data-theme="dark"] .diff-pill.cat-peak { background: #334155; }
+.diff-pill.cat-viewpoint, .diff-pill.cat-lift_station { background: #0d9488; }
+.diff-pill.pin-meet { background: #db2777; }
+.diff-pill.pin-parking { background: #4338ca; }
+.diff-pill.pin-food { background: #b45309; }
+.diff-pill.pin-custom { background: #0f766e; }
+:root[data-theme="dark"] .diff-pill.cat-peak { background: #78716c; }
 
 .chip-row { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; min-width: 0; max-width: 100%; }
 .chip-row::-webkit-scrollbar { display: none; }

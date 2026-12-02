@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.6.0";
+  const APP_VERSION = "2.7.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -107,11 +107,21 @@
     peak: "山峰", lodge: "餐厅 / 休息", toilets: "洗手间", parking: "停车场", patrol: "巡逻站 Patrol",
     aed: "AED 除颤器", viewpoint: "观景 / 信息", lift_station: "缆车站"
   };
+  const POI_COLORS = {
+    peak: "#57534e",
+    lodge: "#ea580c",
+    toilets: "#0284c7",
+    parking: "#6d28d9",
+    patrol: "#ffffff",
+    aed: "#ffffff",
+    viewpoint: "#0d9488",
+    lift_station: "#dc2626"
+  };
   const PIN_TYPES = {
-    meet: { label: "集合点", emoji: "🚩", color: "#f59e0b" },
-    parking: { label: "停车", emoji: "🚗", color: "#7c3aed" },
-    food: { label: "午餐", emoji: "🍔", color: "#ea580c" },
-    custom: { label: "标记", emoji: "⭐", color: "#0891b2" }
+    meet: { label: "集合点", emoji: "🚩", color: "#db2777" },
+    parking: { label: "停车", emoji: "🚗", color: "#4338ca" },
+    food: { label: "午餐", emoji: "🍔", color: "#b45309" },
+    custom: { label: "标记", emoji: "⭐", color: "#0f766e" }
   };
 
   // ---------------------------------------------------------------- geo helpers
@@ -248,33 +258,263 @@
   };
   const diffExpr = (e, i, a, x, u) => ["match", ["get", "difficulty"], ["novice", "easy"], e, "intermediate", i, "advanced", a, "expert", x, u];
 
-  // ---- direction chevrons (drawn on a canvas, one image per colour × theme; pointing right = along the line)
-  const arrowIconExpr = (t) => diffExpr(`arrow-${t}-easy`, `arrow-${t}-inter`, `arrow-${t}-adv`, `arrow-${t}-exp`, `arrow-${t}-unk`);
-  function makeArrowImage(color, outline) {
-    const pr = 2, w = 22, h = 16;
+  // ---- in-line direction triangles (stay strictly inside the run/lift line width so they never overlap adjacent runs)
+  const runTriExpr = (t) =>
+    t === "dark"
+      ? ["case", ["==", ["get", "difficulty"], "advanced"], "tri-dark", "tri-white"]
+      : "tri-white";
+
+  function makeCanvas(w, h, draw) {
+    const pr = 2;
     const c = document.createElement("canvas");
-    c.width = w * pr; c.height = h * pr;
+    c.width = w * pr;
+    c.height = h * pr;
     const g = c.getContext("2d");
     g.scale(pr, pr);
-    g.lineCap = "round";
-    g.lineJoin = "round";
-    g.beginPath();
-    g.moveTo(6, 3); g.lineTo(15, 8); g.lineTo(6, 13);
-    g.strokeStyle = outline; g.lineWidth = 6.5; g.stroke();
-    g.strokeStyle = color; g.lineWidth = 3.2; g.stroke();
+    draw(g, w, h);
     return { image: g.getImageData(0, 0, c.width, c.height), pixelRatio: pr };
   }
-  function addArrowImages() {
-    for (const t of ["light", "dark"]) {
-      const p = PAL[t];
-      const colors = { easy: p.easy, inter: p.inter, adv: p.adv, exp: p.exp, unk: p.unk, lift: p.lift };
-      for (const [k, col] of Object.entries(colors)) {
-        const id = `arrow-${t}-${k}`;
-        if (map.hasImage(id)) continue;
-        const { image, pixelRatio } = makeArrowImage(col, p.casing);
-        map.addImage(id, image, { pixelRatio });
+
+  function addImg(id, w, h, draw) {
+    if (map.hasImage(id)) return;
+    const { image, pixelRatio } = makeCanvas(w, h, draw);
+    map.addImage(id, image, { pixelRatio });
+  }
+
+  function drawRoundedRect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+
+  function drawForkKnife(g, cx, cy, s, color) {
+    g.strokeStyle = color;
+    g.fillStyle = color;
+    g.lineCap = "round";
+    g.lineWidth = 1.5 * s;
+    // Fork (left)
+    const fx = cx - 3 * s;
+    g.beginPath();
+    g.moveTo(fx, cy - 4.5 * s); g.lineTo(fx, cy + 5 * s);
+    g.moveTo(fx - 1.8 * s, cy - 4.5 * s); g.lineTo(fx - 1.8 * s, cy - 1 * s);
+    g.moveTo(fx + 1.8 * s, cy - 4.5 * s); g.lineTo(fx + 1.8 * s, cy - 1 * s);
+    g.moveTo(fx - 1.8 * s, cy - 1 * s); g.lineTo(fx + 1.8 * s, cy - 1 * s);
+    g.stroke();
+    // Knife (right)
+    const kx = cx + 3.2 * s;
+    g.beginPath();
+    g.moveTo(kx, cy - 4.8 * s); g.lineTo(kx, cy + 5 * s);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(kx, cy - 4.8 * s);
+    g.quadraticCurveTo(kx + 2.4 * s, cy - 2 * s, kx, cy + 0.6 * s);
+    g.closePath();
+    g.fill();
+  }
+
+  function addMapImages() {
+    // 1. Compact in-line direction triangles (10x8 logical px; triangle height 5px fits inside line width)
+    const drawTri = (fill, stroke) => (g) => {
+      g.beginPath();
+      g.moveTo(2.1, 1.5);
+      g.lineTo(8.1, 4.0);
+      g.lineTo(2.1, 6.5);
+      g.closePath();
+      if (stroke) {
+        g.strokeStyle = stroke;
+        g.lineWidth = 1.3;
+        g.lineJoin = "round";
+        g.stroke();
       }
-    }
+      g.fillStyle = fill;
+      g.fill();
+    };
+    addImg("tri-white", 10, 8, drawTri("#ffffff", null));
+    addImg("tri-dark", 10, 8, drawTri("#0b1220", null));
+    addImg("tri-lift-light", 10, 8, drawTri("#ffffff", "#dc2626"));
+    addImg("tri-lift-dark", 10, 8, drawTri("#ffffff", "#ef4444"));
+
+    // 2. Zoomed-in POI & Lift Base badges (24x24 logical px)
+    const circleBadge = (bg, border, drawGlyph) => (g) => {
+      g.beginPath();
+      g.arc(12, 12, 9.8, 0, Math.PI * 2);
+      g.fillStyle = bg;
+      g.fill();
+      g.lineWidth = 2.0;
+      g.strokeStyle = border;
+      g.stroke();
+      drawGlyph(g);
+    };
+    const squareBadge = (bg, border, drawGlyph) => (g) => {
+      drawRoundedRect(g, 2.4, 2.4, 19.2, 19.2, 5.2);
+      g.fillStyle = bg;
+      g.fill();
+      g.lineWidth = 2.0;
+      g.strokeStyle = border;
+      g.stroke();
+      drawGlyph(g);
+    };
+
+    // Lodge / Restaurant: warm orange circle + white fork & knife
+    addImg("poi-lodge", 24, 24, circleBadge(POI_COLORS.lodge, "#ffffff", (g) => drawForkKnife(g, 12, 12.2, 1.0, "#ffffff")));
+
+    // Toilets: sky-cyan rounded square + crisp white WC
+    addImg("poi-toilets", 24, 24, squareBadge(POI_COLORS.toilets, "#ffffff", (g) => {
+      g.fillStyle = "#ffffff";
+      g.font = "800 9.5px -apple-system, BlinkMacSystemFont, sans-serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText("WC", 12, 12.6);
+    }));
+
+    // Parking: deep violet rounded square + bold white P
+    addImg("poi-parking", 24, 24, squareBadge(POI_COLORS.parking, "#ffffff", (g) => {
+      g.fillStyle = "#ffffff";
+      g.font = "900 12.5px -apple-system, BlinkMacSystemFont, sans-serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText("P", 12.3, 12.7);
+    }));
+
+    // Peak: warm stone circle + crisp white mountain peak
+    addImg("poi-peak", 24, 24, circleBadge(POI_COLORS.peak, "#ffffff", (g) => {
+      g.fillStyle = "#ffffff";
+      g.beginPath();
+      g.moveTo(5.5, 16.5);
+      g.lineTo(11.4, 6.8);
+      g.lineTo(14.5, 12.2);
+      g.lineTo(16.2, 10.2);
+      g.lineTo(18.8, 16.5);
+      g.closePath();
+      g.fill();
+    }));
+
+    // Viewpoint / Info: teal circle + white eye/view icon
+    addImg("poi-viewpoint", 24, 24, circleBadge(POI_COLORS.viewpoint, "#ffffff", (g) => {
+      g.strokeStyle = "#ffffff";
+      g.lineWidth = 1.7;
+      g.beginPath();
+      g.moveTo(5.8, 12);
+      g.quadraticCurveTo(12, 6.4, 18.2, 12);
+      g.quadraticCurveTo(12, 17.6, 5.8, 12);
+      g.stroke();
+      g.fillStyle = "#ffffff";
+      g.beginPath();
+      g.arc(12, 12, 2.4, 0, Math.PI * 2);
+      g.fill();
+    }));
+
+    // Ski Patrol: white circle + red ring + bold red medical cross (distinct from red lift base!)
+    addImg("poi-patrol", 24, 24, circleBadge("#ffffff", "#dc2626", (g) => {
+      g.fillStyle = "#dc2626";
+      g.fillRect(10.1, 6.4, 3.8, 11.2);
+      g.fillRect(6.4, 10.1, 11.2, 3.8);
+    }));
+
+    // AED: white circle + red ring + red heart with white lightning bolt
+    addImg("poi-aed", 24, 24, circleBadge("#ffffff", "#dc2626", (g) => {
+      g.fillStyle = "#dc2626";
+      g.beginPath();
+      g.moveTo(12, 17.5);
+      g.bezierCurveTo(6.2, 13.6, 6.2, 8.2, 9.5, 8.2);
+      g.bezierCurveTo(11, 8.2, 11.8, 9.2, 12, 10.1);
+      g.bezierCurveTo(12.2, 9.2, 13, 8.2, 14.5, 8.2);
+      g.bezierCurveTo(17.8, 8.2, 17.8, 13.6, 12, 17.5);
+      g.fill();
+      g.fillStyle = "#ffffff";
+      g.fillRect(11.1, 10.3, 1.8, 4.4);
+      g.fillRect(9.8, 11.6, 4.4, 1.8);
+    }));
+
+    // Lift Base: crimson rounded square + white gondola cabin suspended from diagonal cable
+    const drawLiftBadge = (bg) => squareBadge(bg, "#ffffff", (g) => {
+      g.strokeStyle = "#ffffff";
+      g.lineWidth = 1.6;
+      g.lineCap = "round";
+      // Cable & hanger
+      g.beginPath();
+      g.moveTo(6, 7.6); g.lineTo(18, 5.6);
+      g.moveTo(12, 6.6); g.lineTo(12, 9.8);
+      g.stroke();
+      // Cabin body
+      drawRoundedRect(g, 7.2, 9.8, 9.6, 7.6, 2.2);
+      g.fillStyle = "#ffffff";
+      g.fill();
+      // Window cutout
+      g.fillStyle = bg;
+      g.fillRect(8.6, 11.1, 3.0, 2.7);
+      g.fillRect(12.4, 11.1, 3.0, 2.7);
+    });
+    addImg("poi-lift-light", 24, 24, drawLiftBadge("#dc2626"));
+    addImg("poi-lift-dark", 24, 24, drawLiftBadge("#ef4444"));
+
+    // 3. User Teardrop Pins (28x36 logical px, anchored at bottom tip — unmistakable vs circular/square OSM POIs)
+    const drawPin = (bg, drawGlyph) => (g) => {
+      // Soft ground shadow
+      g.fillStyle = "rgba(15, 23, 42, 0.25)";
+      g.beginPath();
+      g.ellipse(14, 33.8, 5.5, 2.0, 0, 0, Math.PI * 2);
+      g.fill();
+      // Teardrop body
+      g.beginPath();
+      g.moveTo(14, 33.2);
+      g.bezierCurveTo(14, 33.2, 3.4, 21.0, 3.4, 13.0);
+      g.arc(14, 13.0, 10.6, Math.PI, 0, false);
+      g.bezierCurveTo(24.6, 21.0, 14, 33.2, 14, 33.2);
+      g.closePath();
+      g.fillStyle = bg;
+      g.fill();
+      g.lineWidth = 2.2;
+      g.strokeStyle = "#ffffff";
+      g.stroke();
+      drawGlyph(g);
+    };
+
+    // Meet pin (magenta + flag)
+    addImg("pin-meet", 28, 36, drawPin(PIN_TYPES.meet.color, (g) => {
+      g.strokeStyle = "#ffffff";
+      g.fillStyle = "#ffffff";
+      g.lineWidth = 1.8;
+      g.lineCap = "round";
+      g.beginPath();
+      g.moveTo(10.5, 18.2); g.lineTo(10.5, 7.8);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(10.5, 8.2); g.lineTo(19.2, 10.6); g.lineTo(10.5, 13.4);
+      g.closePath();
+      g.fill();
+    }));
+
+    // Parking pin (indigo + bold P)
+    addImg("pin-parking", 28, 36, drawPin(PIN_TYPES.parking.color, (g) => {
+      g.fillStyle = "#ffffff";
+      g.font = "900 13px -apple-system, BlinkMacSystemFont, sans-serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText("P", 14.3, 13.5);
+    }));
+
+    // Food pin (bronze-gold + fork & knife)
+    addImg("pin-food", 28, 36, drawPin(PIN_TYPES.food.color, (g) => drawForkKnife(g, 14, 13.2, 0.95, "#ffffff")));
+
+    // Custom pin (emerald-teal + 5-point star)
+    addImg("pin-custom", 28, 36, drawPin(PIN_TYPES.custom.color, (g) => {
+      g.fillStyle = "#ffffff";
+      g.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = (i * Math.PI) / 5 - Math.PI / 2;
+        const r = i % 2 === 0 ? 5.6 : 2.5;
+        const x = 14 + Math.cos(a) * r;
+        const y = 13.2 + Math.sin(a) * r;
+        i === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
+      }
+      g.closePath();
+      g.fill();
+    }));
   }
 
   function applyOverlayToggles() {
@@ -320,15 +560,15 @@
     set("runs-expert-dash", "line-color", p.expDash);
     set("lifts-casing", "line-color", p.liftCasing);
     set("lifts-line", "line-color", p.lift);
-    set("lift-base", "circle-color", p.lift);
-    set("lift-base", "circle-stroke-color", p.liftCasing);
+    set("lift-base-dot", "circle-color", p.lift);
+    set("lift-base-dot", "circle-stroke-color", p.liftCasing);
     set("runs-labels", "text-color", diffExpr(p.lEasy, p.lInter, p.lAdv, p.lExp, p.lUnk));
     set("runs-labels", "text-halo-color", p.halo);
     set("lifts-labels", "text-color", p.liftText);
     set("lifts-labels", "text-halo-color", p.halo);
     set("pois-labels", "text-color", p.poiText);
     set("pois-labels", "text-halo-color", p.halo);
-    set("pois-circle", "circle-stroke-color", p.casing);
+    set("pois-dot", "circle-stroke-color", ["match", ["get", "category"], ["patrol", "aed"], "#dc2626", p.casing]);
     set("pins-labels", "text-color", p.pinText);
     set("pins-labels", "text-halo-color", p.halo);
     set("track-line", "line-color", p.track);
@@ -338,8 +578,11 @@
       ? ["step", ["get", "max_deg"], p.lUnk, 25, "#fde047", 30, "#fb923c", 35, "#f87171"]
       : ["step", ["get", "max_deg"], p.lUnk, 25, "#b45309", 30, "#c2410c", 35, "#b91c1c"]);
     if (map.getLayer("run-arrows")) {
-      map.setLayoutProperty("run-arrows", "icon-image", arrowIconExpr(t));
-      map.setLayoutProperty("lift-arrows", "icon-image", `arrow-${t}-lift`);
+      map.setLayoutProperty("run-arrows", "icon-image", runTriExpr(t));
+      map.setLayoutProperty("lift-arrows", "icon-image", `tri-lift-${t}`);
+    }
+    if (map.getLayer("lift-base-icon")) {
+      map.setLayoutProperty("lift-base-icon", "icon-image", `poi-lift-${t}`);
     }
   }
   mqDark.addEventListener("change", () => { if (settings.theme === "auto") applyTheme(); });
@@ -364,27 +607,32 @@
         { id: "runs-area", type: "fill", source: "runs", filter: ["==", ["geometry-type"], "Polygon"], paint: { "fill-color": diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk), "fill-opacity": p.area } },
         { id: "accuracy-fill", type: "fill", source: "accuracy", paint: { "fill-color": "#2563eb", "fill-opacity": 0.13 } },
         { id: "accuracy-line", type: "line", source: "accuracy", paint: { "line-color": "#2563eb", "line-width": 1.2, "line-opacity": 0.45 } },
-        { id: "runs-casing", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.casing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.8, 15, 7.5], "line-opacity": 0.9 } },
+        { id: "runs-casing", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.casing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.0, 13.5, 6.4, 15, 8.8, 17, 11.4], "line-opacity": 0.9 } },
         // Steep pitches: translucent halo under the run line (yellow >= 25 deg, orange >= 30, red >= 35)
-        { id: "steep-halo", type: "line", source: "steep", layout: { "line-join": "round", "line-cap": "round", visibility: "none" }, paint: { "line-color": ["match", ["get", "cls"], 35, "#dc2626", 30, "#f97316", "#facc15"], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 5, 15, 15, 17, 22], "line-opacity": 0.6 } },
-        { id: "runs-line", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk), "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.6, 15, 4.4] } },
-        { id: "runs-expert-dash", type: "line", source: "runs", filter: ["all", lineOnly, ["==", ["get", "difficulty"], "expert"]], paint: { "line-color": p.expDash, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.6, 15, 4.4], "line-dasharray": [2.2, 2.2] } },
-        // Downhill direction chevrons along runs (runs are oriented downhill using the DEM)
-        { id: "run-arrows", type: "symbol", source: "runs", minzoom: 13.2, filter: lineOnly, layout: { visibility: "none", "symbol-placement": "line", "symbol-spacing": ["interpolate", ["linear"], ["zoom"], 13, 70, 16, 110], "icon-image": arrowIconExpr("light"), "icon-size": ["interpolate", ["linear"], ["zoom"], 13, 0.7, 16, 1], "icon-rotation-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true } },
-        { id: "highlight", type: "line", source: "highlight", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": "#f59e0b", "line-width": 9, "line-opacity": 0.8 } },
+        { id: "steep-halo", type: "line", source: "steep", layout: { "line-join": "round", "line-cap": "round", visibility: "none" }, paint: { "line-color": ["match", ["get", "cls"], 35, "#dc2626", 30, "#f97316", "#facc15"], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 5, 15, 16, 17, 23], "line-opacity": 0.58 } },
+        { id: "runs-line", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk), "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.8, 13.5, 4.2, 15, 6.0, 17, 8.2] } },
+        { id: "runs-expert-dash", type: "line", source: "runs", filter: ["all", lineOnly, ["==", ["get", "difficulty"], "expert"]], paint: { "line-color": p.expDash, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.8, 13.5, 4.2, 15, 6.0, 17, 8.2], "line-dasharray": [2.2, 2.2] } },
+        // Compact downhill triangles embedded strictly inside the run line width
+        { id: "run-arrows", type: "symbol", source: "runs", minzoom: 13.2, filter: lineOnly, layout: { visibility: "none", "symbol-placement": "line", "symbol-spacing": ["interpolate", ["linear"], ["zoom"], 13.2, 55, 16, 95], "icon-image": runTriExpr("light"), "icon-size": ["interpolate", ["linear"], ["zoom"], 13.2, 0.52, 15, 0.78, 17, 1.05], "icon-rotation-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true } },
+        { id: "highlight", type: "line", source: "highlight", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": "#f59e0b", "line-width": 10, "line-opacity": 0.78 } },
         { id: "track-line", type: "line", source: "track", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.track, "line-width": 3.5, "line-opacity": 0.9 } },
-        { id: "lifts-casing", type: "line", source: "lifts", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.liftCasing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 15, 7.5] } },
-        { id: "lifts-line", type: "line", source: "lifts", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.lift, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.2, 15, 4.2], "line-dasharray": [4, 1.5] } },
-        { id: "lift-arrows", type: "symbol", source: "lifts", minzoom: 13, layout: { visibility: "none", "symbol-placement": "line", "symbol-spacing": 120, "icon-image": "arrow-light-lift", "icon-size": ["interpolate", ["linear"], ["zoom"], 13, 0.75, 16, 1.05], "icon-rotation-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true } },
+        { id: "lifts-casing", type: "line", source: "lifts", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.liftCasing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.8, 13.5, 6.4, 15, 8.4, 17, 10.4] } },
+        { id: "lifts-line", type: "line", source: "lifts", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.lift, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.2, 13.5, 4.2, 15, 5.6, 17, 7.2], "line-dasharray": [4, 1.5] } },
+        { id: "lift-arrows", type: "symbol", source: "lifts", minzoom: 13, layout: { visibility: "none", "symbol-placement": "line", "symbol-spacing": ["interpolate", ["linear"], ["zoom"], 13, 75, 16, 110], "icon-image": "tri-lift-light", "icon-size": ["interpolate", ["linear"], ["zoom"], 13, 0.52, 15, 0.76, 17, 0.96], "icon-rotation-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true } },
         { id: "target-line", type: "line", source: "target", paint: { "line-color": p.target, "line-width": 3, "line-dasharray": [1.5, 1.5] } },
-        { id: "lift-base", type: "circle", source: "liftBases", minzoom: 12.5, paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12.5, 3, 16, 6.5], "circle-color": p.lift, "circle-stroke-color": p.liftCasing, "circle-stroke-width": 2 } },
+        // Lift bottom stations: compact dot when zoomed out, gondola icon badge when zoomed in (>= 13.8)
+        { id: "lift-base-dot", type: "circle", source: "liftBases", minzoom: 12.2, maxzoom: 13.8, paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12.2, 3.2, 13.8, 4.8], "circle-color": p.lift, "circle-stroke-color": p.liftCasing, "circle-stroke-width": 1.8 } },
+        { id: "lift-base-icon", type: "symbol", source: "liftBases", minzoom: 13.8, layout: { "icon-image": "poi-lift-light", "icon-size": ["interpolate", ["linear"], ["zoom"], 13.8, 0.76, 16, 1.0], "icon-allow-overlap": true } },
         { id: "runs-labels", type: "symbol", source: "runs", minzoom: 13, filter: ["all", lineOnly, ["!=", ["get", "name"], ""]], layout: { "symbol-placement": "line", "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": ["interpolate", ["linear"], ["zoom"], 13, 10.5, 16, 13], "text-max-angle": 35, "symbol-spacing": 240 }, paint: { "text-color": diffExpr(p.lEasy, p.lInter, p.lAdv, p.lExp, p.lUnk), "text-halo-color": p.halo, "text-halo-width": 2 } },
-        { id: "slope-labels", type: "symbol", source: "runs", minzoom: 13.8, filter: ["all", lineOnly, ["has", "max_deg"], [">=", ["get", "max_deg"], 12], [">=", ["coalesce", ["get", "len_m"], 0], 120]], layout: { visibility: "none", "symbol-placement": "line-center", "text-field": ["concat", ["to-string", ["round", ["get", "max_deg"]]], "°"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 14, 10.5, 16, 12.5], "text-offset": [0, 1.05], "text-keep-upright": true }, paint: { "text-color": ["step", ["get", "max_deg"], p.lUnk, 25, "#b45309", 30, "#c2410c", 35, "#b91c1c"], "text-halo-color": p.halo, "text-halo-width": 2 } },
+        { id: "slope-labels", type: "symbol", source: "runs", minzoom: 13.8, filter: ["all", lineOnly, ["has", "max_deg"], [">=", ["get", "max_deg"], 12], [">=", ["coalesce", ["get", "len_m"], 0], 120]], layout: { visibility: "none", "symbol-placement": "line-center", "text-field": ["concat", ["to-string", ["round", ["get", "max_deg"]]], "°"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 14, 10.5, 16, 12.5], "text-offset": [0, 1.15], "text-keep-upright": true }, paint: { "text-color": ["step", ["get", "max_deg"], p.lUnk, 25, "#b45309", 30, "#c2410c", 35, "#b91c1c"], "text-halo-color": p.halo, "text-halo-width": 2 } },
         { id: "lifts-labels", type: "symbol", source: "lifts", minzoom: 12, filter: ["!=", ["get", "label"], ""], layout: { "symbol-placement": "line", "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 12, 11, 15, 13.5], "symbol-spacing": 260 }, paint: { "text-color": p.liftText, "text-halo-color": p.halo, "text-halo-width": 2.2 } },
-        { id: "pois-circle", type: "circle", source: "pois", minzoom: 12.5, filter: ["!=", ["get", "category"], "lift_station"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12.5, 3.5, 16, 6.5], "circle-color": ["match", ["get", "category"], "peak", "#0f2744", "lodge", "#d97706", "patrol", "#dc2626", "aed", "#dc2626", "toilets", "#0284c7", "parking", "#7c3aed", "#0f766e"], "circle-stroke-color": p.casing, "circle-stroke-width": 1.8 } },
-        { id: "pois-labels", type: "symbol", source: "pois", minzoom: 13.5, filter: ["all", ["!=", ["get", "name"], ""], ["!=", ["get", "category"], "lift_station"]], layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 11.5, "text-offset": [0, 1.1], "text-anchor": "top", "text-optional": true }, paint: { "text-color": p.poiText, "text-halo-color": p.halo, "text-halo-width": 2 } },
-        { id: "pins-circle", type: "circle", source: "pins", paint: { "circle-radius": 10, "circle-color": ["match", ["get", "type"], "meet", PIN_TYPES.meet.color, "parking", PIN_TYPES.parking.color, "food", PIN_TYPES.food.color, PIN_TYPES.custom.color], "circle-stroke-color": "#ffffff", "circle-stroke-width": 3 } },
-        { id: "pins-labels", type: "symbol", source: "pins", layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 13, "text-offset": [0, 1.35], "text-anchor": "top", "text-allow-overlap": true }, paint: { "text-color": p.pinText, "text-halo-color": p.halo, "text-halo-width": 2.4 } }
+        // POIs: distinct non-conflicting dots (z12.4-13.8), then crisp category icon badges (z >= 13.8)
+        { id: "pois-dot", type: "circle", source: "pois", minzoom: 12.4, maxzoom: 13.8, filter: ["!=", ["get", "category"], "lift_station"], paint: { "circle-radius": ["match", ["get", "category"], ["patrol", "aed"], 4.6, "peak", 4.4, 3.6], "circle-color": ["match", ["get", "category"], "peak", POI_COLORS.peak, "lodge", POI_COLORS.lodge, "patrol", POI_COLORS.patrol, "aed", POI_COLORS.aed, "toilets", POI_COLORS.toilets, "parking", POI_COLORS.parking, POI_COLORS.viewpoint], "circle-stroke-color": ["match", ["get", "category"], ["patrol", "aed"], "#dc2626", p.casing], "circle-stroke-width": ["match", ["get", "category"], ["patrol", "aed"], 2.3, 1.6] } },
+        { id: "pois-icon", type: "symbol", source: "pois", minzoom: 13.8, filter: ["!=", ["get", "category"], "lift_station"], layout: { "symbol-sort-key": ["match", ["get", "category"], "patrol", 1, "aed", 1, "peak", 2, "toilets", 3, "parking", 4, "viewpoint", 5, 6], "icon-image": ["match", ["get", "category"], "peak", "poi-peak", "lodge", "poi-lodge", "patrol", "poi-patrol", "aed", "poi-aed", "toilets", "poi-toilets", "parking", "poi-parking", "poi-viewpoint"], "icon-size": ["interpolate", ["linear"], ["zoom"], 13.8, 0.72, 15.5, 0.94, 17, 1.08], "icon-padding": 1.5, "icon-allow-overlap": false }, paint: {} },
+        { id: "pois-labels", type: "symbol", source: "pois", minzoom: 14.0, filter: ["all", ["!=", ["get", "name"], ""], ["!=", ["get", "category"], "lift_station"]], layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 11.2, "text-offset": [0, 1.35], "text-anchor": "top", "text-optional": true }, paint: { "text-color": p.poiText, "text-halo-color": p.halo, "text-halo-width": 2 } },
+        // User pins: teardrop map pins with icons (never plain dots)
+        { id: "pins-icon", type: "symbol", source: "pins", layout: { "icon-image": ["match", ["get", "type"], "meet", "pin-meet", "parking", "pin-parking", "food", "pin-food", "pin-custom"], "icon-anchor": "bottom", "icon-size": ["interpolate", ["linear"], ["zoom"], 11, 0.85, 15, 1.05], "icon-allow-overlap": true } },
+        { id: "pins-labels", type: "symbol", source: "pins", layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 12.5, "text-offset": [0, 0.35], "text-anchor": "top", "text-allow-overlap": true }, paint: { "text-color": p.pinText, "text-halo-color": p.halo, "text-halo-width": 2.4 } }
       ]
     };
   }
@@ -404,8 +652,9 @@
   function applyPoiVisibility() {
     if (!mapReady) return;
     const v = settings.showPois ? "visible" : "none";
-    map.setLayoutProperty("pois-circle", "visibility", v);
-    map.setLayoutProperty("pois-labels", "visibility", v);
+    ["pois-dot", "pois-icon", "pois-labels"].forEach((id) => {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", v);
+    });
   }
 
   function applyTopo() {
@@ -584,13 +833,13 @@
       if (p.duration) out.parts.push(`约 ${p.duration} 分钟`);
     } else if (kind === "pin") {
       const t = PIN_TYPES[p.type] || PIN_TYPES.custom;
-      out.badgeCls = "pin";
+      out.badgeCls = `pin-${p.type || "custom"}`;
       out.badge = `${t.emoji} ${t.label}`;
       out.title = p.name;
       if (p.created) out.parts.push(`添加于 ${new Date(p.created).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`);
       if (p.ele != null) out.parts.push(`海拔 ${fmtAlt(p.ele)}`);
     } else {
-      out.badgeCls = "poi";
+      out.badgeCls = `cat-${p.category || "viewpoint"}`;
       out.badge = POI_CAT[p.category] || p.category;
       out.title = p.name || POI_CAT[p.category] || "地标";
       if (p.ele_m != null) out.parts.push(`海拔 ${fmtAlt(p.ele_m)}`);
@@ -1897,13 +2146,13 @@
       if (state.suppressClick) { state.suppressClick = false; return; }
       $("search-results").classList.add("hidden");
       const box = [[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]];
-      const order = ["pins-circle", "pois-circle", "lift-base", "lifts-line", "runs-line", "runs-area"];
+      const order = ["pins-icon", "pois-icon", "pois-dot", "lift-base-icon", "lift-base-dot", "lifts-line", "runs-line", "runs-area"];
       const layers = order.filter((id) => map.getLayer(id) && (map.getLayoutProperty(id, "visibility") || "visible") === "visible");
       const hits = map.queryRenderedFeatures(box, { layers });
       if (!hits.length) { hideFeature(); return; }
       hits.sort((a, b) => order.indexOf(a.layer.id) - order.indexOf(b.layer.id));
       const top = hits[0];
-      if (top.layer.id === "pins-circle") {
+      if (top.layer.id === "pins-icon") {
         const f = pinsFC().features.find((x) => x.properties.pid === top.properties.pid);
         if (f) showFeature(f, "pin");
         return;
@@ -1937,8 +2186,10 @@
 
     map.on("load", async () => {
       mapReady = true;
-      addArrowImages();
-      map.on("styleimagemissing", (e) => { if (String(e.id).startsWith("arrow-")) addArrowImages(); });
+      addMapImages();
+      map.on("styleimagemissing", (e) => {
+        if (/^(tri-|poi-|pin-)/.test(String(e.id))) addMapImages();
+      });
       applyTheme();
       applyOverlayToggles();
       applyTopo();
