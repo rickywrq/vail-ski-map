@@ -131,6 +131,11 @@ button, input, select { font: inherit; color: inherit; }
   font-size: 13px; font-weight: 600; box-shadow: var(--shadow);
 }
 .banner button { border: none; background: rgba(255,255,255,0.18); color: #fff; border-radius: 8px; padding: 6px 10px; font-weight: 700; cursor: pointer; }
+.banner button:disabled { opacity: 0.5; }
+.banner-actions { display: flex; gap: 6px; flex-shrink: 0; }
+#pack-text { font-variant-numeric: tabular-nums; }
+.primary-btn.big { width: 100%; padding: 14px 12px; font-size: 15px; margin-bottom: 8px; }
+.primary-btn:disabled { opacity: 0.6; }
 
 /* ---------- Right FABs ---------- */
 .map-controls {

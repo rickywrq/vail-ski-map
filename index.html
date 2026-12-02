@@ -50,6 +50,13 @@
       <span>🆕 新版本已下载</span>
       <button id="update-apply" type="button">立即刷新</button>
     </div>
+    <div id="pack-banner" class="banner hidden" role="status">
+      <span id="pack-text">📦 一键下载全部离线地图</span>
+      <span class="banner-actions">
+        <button id="pack-start" type="button">下载</button>
+        <button id="pack-dismiss" type="button" aria-label="稍后">✕</button>
+      </span>
+    </div>
     <div id="install-banner" class="banner hidden" role="status">
       <span>📲 Safari「分享 → 添加到主屏幕」可全屏离线使用</span>
       <button id="install-dismiss" type="button" aria-label="关闭">✕</button>
@@ -257,13 +264,13 @@
       <label class="setting-row check"><span>GPS 进入其他雪场时自动切换</span><input type="checkbox" id="set-autoswitch" /></label>
 
       <h3>离线数据</h3>
+      <button id="topo-cache-btn" class="primary-btn big" type="button">⬇️ 一键下载全部离线地图（Vail + Beaver Creek）</button>
+      <p class="hint" id="topo-progress">--</p>
       <p class="hint" id="data-updated">--</p>
       <div class="dialog-actions wrap">
-        <button id="check-update-btn" class="secondary-btn" type="button">检查雪道数据更新</button>
-        <button id="topo-cache-btn" class="secondary-btn" type="button">下载本雪场等高线</button>
+        <button id="check-update-btn" class="secondary-btn" type="button">只检查雪道数据更新</button>
         <button id="topo-toggle-btn" class="secondary-btn" type="button">显示等高线底图</button>
       </div>
-      <p class="hint" id="topo-progress">等高线来自 OpenTopoMap，下载约 4 MB（z12–15），请在 Wi-Fi 下操作。</p>
 
       <h3>导出</h3>
       <div class="dialog-actions wrap">
@@ -276,7 +283,7 @@
       <ol class="guide-list">
         <li>Safari「分享 → 添加到主屏幕」，从桌面图标打开。</li>
         <li>点 <code>GPS</code> 允许定位，然后在「设置 → 隐私与安全性 → 定位服务 → Safari 浏览器网站」设为<strong>使用 App 期间</strong>。</li>
-        <li>前一晚连 Wi-Fi 打开一次，确认右上角为<strong>离线就绪</strong>，可顺便下载等高线。</li>
+        <li>前一晚连 Wi-Fi 打开，点上面的<strong>「一键下载全部离线地图」</strong>，等到 ✅。</li>
         <li>开飞行模式重新打开 App 测试：地图、搜索、GPS 都应正常。</li>
       </ol>
 

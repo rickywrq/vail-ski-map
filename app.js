@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.0.0";
+  const APP_VERSION = "2.1.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -291,7 +291,7 @@
       version: 8,
       glyphs,
       sources: {
-        topo: { type: "raster", tiles: ["https://a.tile.opentopomap.org/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 17 },
+        topo: { type: "raster", tiles: ["https://a.tile.opentopomap.org/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 15 },
         runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(),
         track: empty(), target: empty(), accuracy: empty(), highlight: empty()
       },
@@ -415,7 +415,7 @@
     $("stat-pois").textContent = count(state.pois);
     const m = state.meta && state.meta.resorts && state.meta.resorts[rid];
     $("data-updated").textContent = m
-      ? `${currentResort().fullName} 雪道数据更新于 ${new Date(m.updated).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}（OpenStreetMap，每周自动刷新）`
+      ? `${currentResort().fullName} 雪道数据更新于 ${new Date(m.updated).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}（OpenStreetMap）`
       : "雪道数据来自 OpenStreetMap";
   }
 
@@ -1379,6 +1379,7 @@
     syncSettingsUI();
     updateResortStats();
     updateSun();
+    updatePackInfo();
     await updateCacheStats();
     $("info-dialog").showModal();
   });
@@ -1406,7 +1407,7 @@
       toast("检查失败，请稍后重试");
     } finally {
       btn.disabled = false;
-      btn.textContent = "检查雪道数据更新";
+      btn.textContent = "只检查雪道数据更新";
     }
   });
 
@@ -1415,41 +1416,100 @@
   const lng2x = (lng, z) => Math.floor(((lng + 180) / 360) * 2 ** z);
   const lat2y = (lat, z) => Math.floor(((1 - Math.log(Math.tan(toRad(lat)) + 1 / Math.cos(toRad(lat))) / Math.PI) / 2) * 2 ** z);
 
-  $("topo-cache-btn").addEventListener("click", async () => {
-    if (!navigator.onLine) { toast("需要联网（建议 Wi-Fi）"); return; }
-    const r = currentResort();
-    const [w, s, e, n] = r.bbox;
-    const urls = [];
-    for (let z = 12; z <= 15; z++) {
-      for (let x = lng2x(w, z); x <= lng2x(e, z); x++) {
-        for (let y = lat2y(n, z); y <= lat2y(s, z); y++) urls.push(`https://a.tile.opentopomap.org/${z}/${x}/${y}.png`);
+  // One-tap offline pack: app shell + latest trail data + contour tiles for EVERY resort (z11–15).
+  // The topo source has maxzoom 15, so MapLibre over-zooms the cached z15 tiles when you zoom in further.
+  const TOPO_MIN_Z = 11, TOPO_MAX_Z = 15;
+  function allTileUrls() {
+    const set = new Set();
+    for (const r of state.resorts) {
+      const [w, s, e, n] = r.bbox;
+      for (let z = TOPO_MIN_Z; z <= TOPO_MAX_Z; z++) {
+        for (let x = lng2x(w, z); x <= lng2x(e, z); x++) {
+          for (let y = lat2y(n, z); y <= lat2y(s, z); y++) set.add(`https://a.tile.opentopomap.org/${z}/${x}/${y}.png`);
+        }
       }
     }
-    if (!confirm(`下载 ${r.name} 等高线底图：${urls.length} 张瓦片（约 ${Math.round(urls.length * 0.025)} MB），继续？`)) return;
-    const btn = $("topo-cache-btn");
-    btn.disabled = true;
-    const cache = await caches.open("skimap-tiles");
-    let done = 0, failed = 0;
-    const worker = async () => {
-      while (urls.length) {
-        const url = urls.shift();
-        try {
-          if (!(await cache.match(url))) {
+    return [...set];
+  }
+
+  let packRunning = false;
+  async function downloadOfflinePack() {
+    if (packRunning) return;
+    if (!navigator.onLine) { toast("需要联网（建议在酒店 Wi-Fi 下操作）"); return; }
+    packRunning = true;
+    const btns = [$("topo-cache-btn"), $("pack-start")];
+    btns.forEach((b) => b && (b.disabled = true));
+    const progress = (txt) => {
+      $("topo-progress").textContent = txt;
+      $("pack-text").textContent = txt;
+      $("offline-label").textContent = txt.match(/\d+%/)?.[0] || $("offline-label").textContent;
+    };
+    $("pack-banner").classList.remove("hidden");
+    try {
+      // 1) app shell + latest trail data for all resorts (goes through the service worker into its caches)
+      progress("正在更新雪道数据... 0%");
+      const appFiles = ["./", "./index.html", "./styles.css", "./app.js", "./resorts.json", "./manifest.json", "./vendor/maplibre-gl.js", "./vendor/maplibre-gl.css",
+        "./vendor/glyphs/Noto%20Sans%20Regular/0-255.pbf", "./vendor/glyphs/Noto%20Sans%20Bold/0-255.pbf", "./icons/apple-touch-icon.png"];
+      await Promise.all(appFiles.map((u) => fetch(u).catch(() => null)));
+      await loadData({ cache: "no-store" });
+
+      // 2) contour tiles for every resort
+      const cache = await caches.open("skimap-tiles");
+      const todo = [];
+      for (const url of allTileUrls()) if (!(await cache.match(url))) todo.push(url);
+      const total = todo.length;
+      let done = 0, failed = 0;
+      const worker = async () => {
+        while (todo.length) {
+          const url = todo.shift();
+          try {
             const resp = await fetch(url, { mode: "cors" });
             if (resp.ok) await cache.put(url, resp); else failed++;
-            await new Promise((res) => setTimeout(res, 60));
-          }
-        } catch { failed++; }
-        done++;
-        $("topo-progress").textContent = `下载中 ${done} / ${done + urls.length}${failed ? ` · 失败 ${failed}` : ""}`;
+          } catch { failed++; }
+          done++;
+          progress(`下载离线地图 ${Math.round((done / Math.max(total, 1)) * 100)}% · ${done}/${total}${failed ? ` · 失败 ${failed}` : ""}`);
+          await new Promise((res) => setTimeout(res, 40));
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+
+      const names = state.resorts.map((r) => r.name).join(" + ");
+      if (failed) {
+        progress(`⚠️ 完成，但有 ${failed} 张瓦片失败，再点一次会只补下载缺的部分`);
+      } else {
+        settings.packAt = Date.now();
+        progress(`✅ ${names} 全部离线地图已就绪`);
+        toast(`✅ ${names} 全部离线可用，可以开飞行模式测试了`, 4000);
+        setTimeout(() => $("pack-banner").classList.add("hidden"), 3500);
       }
-    };
-    await Promise.all([worker(), worker()]);
-    $("topo-progress").textContent = `✅ ${r.name} 等高线已缓存（${done - failed} 张）${failed ? `，${failed} 张失败可重试` : ""}`;
-    btn.disabled = false;
-    if (!settings.topo) { settings.topo = true; saveSettings(); applyTopo(); }
-    updateCacheStats();
-  });
+      if (!settings.topo) settings.topo = true;
+      saveSettings();
+      applyTopo();
+    } finally {
+      packRunning = false;
+      btns.forEach((b) => b && (b.disabled = false));
+      updatePackInfo();
+      updateCacheStats();
+    }
+  }
+
+  function updatePackInfo() {
+    const n = allTileUrls().length;
+    const when = settings.packAt ? `上次下载：${new Date(settings.packAt).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}` : "尚未下载";
+    if (!packRunning) $("topo-progress").textContent = `包含两个雪场的雪道数据 + 等高线底图（${n} 张瓦片，约 ${Math.round(n * 0.025)} MB）。${when}`;
+  }
+
+  $("topo-cache-btn").addEventListener("click", downloadOfflinePack);
+  $("pack-start").addEventListener("click", downloadOfflinePack);
+  $("pack-dismiss").addEventListener("click", () => { $("pack-banner").classList.add("hidden"); store.set("packDismissed", Date.now()); });
+
+  function maybeOfferPack() {
+    const dismissed = store.get("packDismissed", 0);
+    if (!settings.packAt && navigator.onLine && Date.now() - dismissed > 3 * 86400000) {
+      $("pack-text").textContent = `📦 一键下载全部离线地图（约 ${Math.round(allTileUrls().length * 0.025)} MB）`;
+      $("pack-banner").classList.remove("hidden");
+    }
+  }
 
   // ---------------------------------------------------------------- service worker
   async function updateCacheStats() {
@@ -1503,6 +1563,7 @@
       });
       await navigator.serviceWorker.ready;
       setTimeout(updateCacheStats, 800);
+      setTimeout(maybeOfferPack, 1500);
       setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
     } catch (err) {
       console.warn("SW registration failed", err);
