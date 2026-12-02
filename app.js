@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.5.1";
+  const APP_VERSION = "2.6.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -20,7 +20,7 @@
   };
 
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false },
+    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, arrows: false, slope: false },
     store.get("settings", {})
   );
   const saveSettings = () => store.set("settings", settings);
@@ -248,6 +248,61 @@
   };
   const diffExpr = (e, i, a, x, u) => ["match", ["get", "difficulty"], ["novice", "easy"], e, "intermediate", i, "advanced", a, "expert", x, u];
 
+  // ---- direction chevrons (drawn on a canvas, one image per colour × theme; pointing right = along the line)
+  const arrowIconExpr = (t) => diffExpr(`arrow-${t}-easy`, `arrow-${t}-inter`, `arrow-${t}-adv`, `arrow-${t}-exp`, `arrow-${t}-unk`);
+  function makeArrowImage(color, outline) {
+    const pr = 2, w = 22, h = 16;
+    const c = document.createElement("canvas");
+    c.width = w * pr; c.height = h * pr;
+    const g = c.getContext("2d");
+    g.scale(pr, pr);
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    g.beginPath();
+    g.moveTo(6, 3); g.lineTo(15, 8); g.lineTo(6, 13);
+    g.strokeStyle = outline; g.lineWidth = 6.5; g.stroke();
+    g.strokeStyle = color; g.lineWidth = 3.2; g.stroke();
+    return { image: g.getImageData(0, 0, c.width, c.height), pixelRatio: pr };
+  }
+  function addArrowImages() {
+    for (const t of ["light", "dark"]) {
+      const p = PAL[t];
+      const colors = { easy: p.easy, inter: p.inter, adv: p.adv, exp: p.exp, unk: p.unk, lift: p.lift };
+      for (const [k, col] of Object.entries(colors)) {
+        const id = `arrow-${t}-${k}`;
+        if (map.hasImage(id)) continue;
+        const { image, pixelRatio } = makeArrowImage(col, p.casing);
+        map.addImage(id, image, { pixelRatio });
+      }
+    }
+  }
+
+  function applyOverlayToggles() {
+    if (!mapReady) return;
+    const vis = (on) => (on ? "visible" : "none");
+    map.setLayoutProperty("run-arrows", "visibility", vis(settings.arrows));
+    map.setLayoutProperty("lift-arrows", "visibility", vis(settings.arrows));
+    map.setLayoutProperty("steep-halo", "visibility", vis(settings.slope));
+    map.setLayoutProperty("slope-labels", "visibility", vis(settings.slope));
+    document.querySelectorAll(".chip[data-toggle]").forEach((b) => {
+      const on = !!settings[b.dataset.toggle];
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  document.querySelectorAll(".chip[data-toggle]").forEach((b) => b.addEventListener("click", () => {
+    const key = b.dataset.toggle;
+    settings[key] = !settings[key];
+    saveSettings();
+    applyOverlayToggles();
+    if (settings[key] && mapReady && map.getZoom() < 13.5) {
+      toast(key === "arrows" ? "放大到「区域」级别即可看到方向箭头" : "放大即可看到陡坡高亮（黄≥25° 橙≥30° 红≥35°）和最陡角度");
+    } else if (settings[key] && key === "slope") {
+      toast("陡坡高亮：黄 ≥25° · 橙 ≥30° · 红 ≥35°；数字为该雪道最陡处");
+    }
+  }));
+
   function applyTheme() {
     const t = resolvedTheme();
     document.documentElement.dataset.theme = t;
@@ -278,6 +333,14 @@
     set("pins-labels", "text-halo-color", p.halo);
     set("track-line", "line-color", p.track);
     set("target-line", "line-color", p.target);
+    set("slope-labels", "text-halo-color", p.halo);
+    set("slope-labels", "text-color", t === "dark"
+      ? ["step", ["get", "max_deg"], p.lUnk, 25, "#fde047", 30, "#fb923c", 35, "#f87171"]
+      : ["step", ["get", "max_deg"], p.lUnk, 25, "#b45309", 30, "#c2410c", 35, "#b91c1c"]);
+    if (map.getLayer("run-arrows")) {
+      map.setLayoutProperty("run-arrows", "icon-image", arrowIconExpr(t));
+      map.setLayoutProperty("lift-arrows", "icon-image", `arrow-${t}-lift`);
+    }
   }
   mqDark.addEventListener("change", () => { if (settings.theme === "auto") applyTheme(); });
 
@@ -292,7 +355,7 @@
       glyphs,
       sources: {
         topo: { type: "raster", tiles: ["https://a.tile.opentopomap.org/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 15 },
-        runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(),
+        runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(), steep: empty(),
         track: empty(), target: empty(), accuracy: empty(), highlight: empty()
       },
       layers: [
@@ -302,15 +365,21 @@
         { id: "accuracy-fill", type: "fill", source: "accuracy", paint: { "fill-color": "#2563eb", "fill-opacity": 0.13 } },
         { id: "accuracy-line", type: "line", source: "accuracy", paint: { "line-color": "#2563eb", "line-width": 1.2, "line-opacity": 0.45 } },
         { id: "runs-casing", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.casing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.8, 15, 7.5], "line-opacity": 0.9 } },
+        // Steep pitches: translucent halo under the run line (yellow >= 25 deg, orange >= 30, red >= 35)
+        { id: "steep-halo", type: "line", source: "steep", layout: { "line-join": "round", "line-cap": "round", visibility: "none" }, paint: { "line-color": ["match", ["get", "cls"], 35, "#dc2626", 30, "#f97316", "#facc15"], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 5, 15, 15, 17, 22], "line-opacity": 0.6 } },
         { id: "runs-line", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk), "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.6, 15, 4.4] } },
         { id: "runs-expert-dash", type: "line", source: "runs", filter: ["all", lineOnly, ["==", ["get", "difficulty"], "expert"]], paint: { "line-color": p.expDash, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.6, 15, 4.4], "line-dasharray": [2.2, 2.2] } },
+        // Downhill direction chevrons along runs (runs are oriented downhill using the DEM)
+        { id: "run-arrows", type: "symbol", source: "runs", minzoom: 13.2, filter: lineOnly, layout: { visibility: "none", "symbol-placement": "line", "symbol-spacing": ["interpolate", ["linear"], ["zoom"], 13, 70, 16, 110], "icon-image": arrowIconExpr("light"), "icon-size": ["interpolate", ["linear"], ["zoom"], 13, 0.7, 16, 1], "icon-rotation-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true } },
         { id: "highlight", type: "line", source: "highlight", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": "#f59e0b", "line-width": 9, "line-opacity": 0.8 } },
         { id: "track-line", type: "line", source: "track", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.track, "line-width": 3.5, "line-opacity": 0.9 } },
         { id: "lifts-casing", type: "line", source: "lifts", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.liftCasing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4, 15, 7.5] } },
         { id: "lifts-line", type: "line", source: "lifts", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.lift, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 2.2, 15, 4.2], "line-dasharray": [4, 1.5] } },
+        { id: "lift-arrows", type: "symbol", source: "lifts", minzoom: 13, layout: { visibility: "none", "symbol-placement": "line", "symbol-spacing": 120, "icon-image": "arrow-light-lift", "icon-size": ["interpolate", ["linear"], ["zoom"], 13, 0.75, 16, 1.05], "icon-rotation-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true } },
         { id: "target-line", type: "line", source: "target", paint: { "line-color": p.target, "line-width": 3, "line-dasharray": [1.5, 1.5] } },
         { id: "lift-base", type: "circle", source: "liftBases", minzoom: 12.5, paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12.5, 3, 16, 6.5], "circle-color": p.lift, "circle-stroke-color": p.liftCasing, "circle-stroke-width": 2 } },
         { id: "runs-labels", type: "symbol", source: "runs", minzoom: 13, filter: ["all", lineOnly, ["!=", ["get", "name"], ""]], layout: { "symbol-placement": "line", "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": ["interpolate", ["linear"], ["zoom"], 13, 10.5, 16, 13], "text-max-angle": 35, "symbol-spacing": 240 }, paint: { "text-color": diffExpr(p.lEasy, p.lInter, p.lAdv, p.lExp, p.lUnk), "text-halo-color": p.halo, "text-halo-width": 2 } },
+        { id: "slope-labels", type: "symbol", source: "runs", minzoom: 13.8, filter: ["all", lineOnly, ["has", "max_deg"], [">=", ["get", "max_deg"], 12], [">=", ["coalesce", ["get", "len_m"], 0], 120]], layout: { visibility: "none", "symbol-placement": "line-center", "text-field": ["concat", ["to-string", ["round", ["get", "max_deg"]]], "°"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 14, 10.5, 16, 12.5], "text-offset": [0, 1.05], "text-keep-upright": true }, paint: { "text-color": ["step", ["get", "max_deg"], p.lUnk, 25, "#b45309", 30, "#c2410c", 35, "#b91c1c"], "text-halo-color": p.halo, "text-halo-width": 2 } },
         { id: "lifts-labels", type: "symbol", source: "lifts", minzoom: 12, filter: ["!=", ["get", "label"], ""], layout: { "symbol-placement": "line", "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 12, 11, 15, 13.5], "symbol-spacing": 260 }, paint: { "text-color": p.liftText, "text-halo-color": p.halo, "text-halo-width": 2.2 } },
         { id: "pois-circle", type: "circle", source: "pois", minzoom: 12.5, filter: ["!=", ["get", "category"], "lift_station"], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12.5, 3.5, 16, 6.5], "circle-color": ["match", ["get", "category"], "peak", "#0f2744", "lodge", "#d97706", "patrol", "#dc2626", "aed", "#dc2626", "toilets", "#0284c7", "parking", "#7c3aed", "#0f766e"], "circle-stroke-color": p.casing, "circle-stroke-width": 1.8 } },
         { id: "pois-labels", type: "symbol", source: "pois", minzoom: 13.5, filter: ["all", ["!=", ["get", "name"], ""], ["!=", ["get", "category"], "lift_station"]], layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 11.5, "text-offset": [0, 1.1], "text-anchor": "top", "text-optional": true }, paint: { "text-color": p.poiText, "text-halo-color": p.halo, "text-halo-width": 2 } },
@@ -349,16 +418,18 @@
     const getJson = (url, opts) => fetch(url, opts).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     state.meta = await getJson("./data/meta.json", init);
 
-    const runs = [], lifts = [], pois = [];
+    const runs = [], lifts = [], pois = [], steep = [];
     await Promise.all(state.resorts.map(async (r) => {
-      const [rr, ll, pp] = await Promise.all([
+      const [rr, ll, pp, ss] = await Promise.all([
         getJson(`./data/${r.id}_runs.geojson`, init),
         getJson(`./data/${r.id}_lifts.geojson`, init),
-        getJson(`./data/${r.id}_pois.geojson`, init)
+        getJson(`./data/${r.id}_pois.geojson`, init),
+        getJson(`./data/${r.id}_steep.geojson`, init)
       ]);
       if (rr) runs.push(...rr.features);
       if (ll) lifts.push(...ll.features);
       if (pp) pois.push(...pp.features);
+      if (ss) steep.push(...ss.features);
     }));
 
     state.byFid.clear();
@@ -380,6 +451,7 @@
     map.getSource("runs").setData(fc(clean(runs)));
     map.getSource("lifts").setData(fc(clean(lifts)));
     map.getSource("pois").setData(fc(clean(pois)));
+    map.getSource("steep").setData(fc(steep));
     map.getSource("liftBases").setData(fc(lifts.map((f) => ({
       type: "Feature",
       properties: { fid: f.properties.fid, name: f.properties.label, resort: f.properties.resort },
@@ -490,7 +562,11 @@
       out.badgeCls = d.cls;
       out.badge = d.label;
       out.title = p.name || "未命名雪道";
-      if (f.geometry.type === "LineString") out.parts.push(`长度 ${fmtDist(lineLength(f.geometry.coordinates))}`);
+      if (f.geometry.type === "LineString") out.parts.push(`长度 ${fmtDist(p.len_m ?? lineLength(f.geometry.coordinates))}`);
+      if (p.drop_m != null) out.parts.push(`落差 ${fmtAlt(p.drop_m)}`);
+      if (p.avg_deg != null) out.parts.push(`平均坡度 ${Math.round(p.avg_deg)}°`);
+      if (p.max_deg != null) out.parts.push(`最陡 ${Math.round(p.max_deg)}°${p.max_deg >= 35 ? " ⚠️" : ""}`);
+      if (p.ele_top != null) out.parts.push(`${fmtAlt(p.ele_top)} → ${fmtAlt(p.ele_bottom)}`);
       if (p.grooming) out.parts.push(`压雪 ${p.grooming}`);
       if (p.gladed === "yes") out.parts.push("树林道 Glades");
       if (p.piste_type && p.piste_type !== "downhill") out.parts.push(p.piste_type);
@@ -501,6 +577,7 @@
       out.parts.push(AERIALWAY[p.aerialway] || p.aerialway);
       const len = lineLength(f.geometry.coordinates);
       out.parts.push(`长度 ${fmtDist(len)}`);
+      if (p.rise_m != null) out.parts.push(`爬升 ${fmtAlt(p.rise_m)}（${fmtAlt(p.ele_bottom)} → ${fmtAlt(p.ele_top)}）`);
       if (p.occupancy) out.parts.push(`${p.occupancy} 人座`);
       if (p.bubble === "yes") out.parts.push("防风罩");
       if (p.heating === "yes") out.parts.push("座椅加热");
@@ -600,6 +677,9 @@
     map.setFilter("runs-area", d ? ["all", poly, d] : poly);
     map.setFilter("runs-labels", ["all", lf, ["!=", ["get", "name"], ""]]);
     map.setFilter("runs-expert-dash", ["all", line, ["==", ["get", "difficulty"], key === "all" || key === "double-black" ? "expert" : "__none__"]]);
+    map.setFilter("run-arrows", lf);
+    map.setFilter("steep-halo", d || null);
+    map.setFilter("slope-labels", ["all", lf, ["has", "max_deg"], [">=", ["get", "max_deg"], 12], [">=", ["coalesce", ["get", "len_m"], 0], 120]]);
   }
   document.querySelectorAll(".chip[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -982,7 +1062,7 @@
       text = `🚡 ${hit.f.properties.name || "缆车"}`;
     } else if (hit) {
       const d = DIFF[hit.f.properties.difficulty] || DIFF.unknown;
-      text = `⛷ ${hit.f.properties.name || "未命名雪道"} ${d.sym}`;
+      text = `⛷ ${hit.f.properties.name || "未命名雪道"} ${d.sym}${hit.f.properties.max_deg != null ? ` · 最陡 ${Math.round(hit.f.properties.max_deg)}°` : ""}`;
     } else {
       const lb = nearestLiftBase(p.lng, p.lat);
       text = lb && lb.d < 5000 ? `最近缆车：${lb.f.properties.label} · ${fmtDist(lb.d)}` : "📍 不在雪道上";
@@ -1857,7 +1937,10 @@
 
     map.on("load", async () => {
       mapReady = true;
+      addArrowImages();
+      map.on("styleimagemissing", (e) => { if (String(e.id).startsWith("arrow-")) addArrowImages(); });
       applyTheme();
+      applyOverlayToggles();
       applyTopo();
       applyPoiVisibility();
       updatePoiLabelField();

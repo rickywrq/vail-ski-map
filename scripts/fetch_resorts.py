@@ -256,6 +256,15 @@ def main(argv: list[str]) -> int:
             failures += 1
             continue
 
+        steep = None
+        try:
+            from enrich_dem import enrich  # elevation, slope, downhill orientation
+            steep = enrich(rid, runs, lifts, pois)
+        except Exception as err:  # noqa: BLE001 - slope data is optional
+            print(f"[{rid}] DEM enrichment skipped: {err}", flush=True)
+        if steep is not None:
+            (DATA_DIR / f"{rid}_steep.geojson").write_text(json.dumps(steep, separators=(",", ":")), encoding="utf-8")
+
         for suffix, fc in (("runs", runs), ("lifts", lifts), ("pois", pois)):
             path = DATA_DIR / f"{rid}_{suffix}.geojson"
             path.write_text(json.dumps(fc, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")

@@ -3,7 +3,7 @@
  * - Ski data (data/*.json): stale-while-revalidate, network-first when the page asks with cache:"no-store"
  * - Topo tiles: cache-first, persisted across versions
  */
-const VERSION = "2.5.1";
+const VERSION = "2.6.0";
 const SHELL_CACHE = `skimap-shell-${VERSION}`;
 const DATA_CACHE = "skimap-data";
 const TILE_CACHE = "skimap-tiles";
@@ -24,7 +24,7 @@ const SHELL = [
   "./icons/icon-192.png",
   "./icons/icon-512.png"
 ];
-const DATA = ["./data/meta.json", ...RESORTS.flatMap((r) => ["runs", "lifts", "pois"].map((k) => `./data/${r}_${k}.geojson`))];
+const DATA = ["./data/meta.json", ...RESORTS.flatMap((r) => ["runs", "lifts", "pois", "steep"].map((k) => `./data/${r}_${k}.geojson`))];
 
 const reload = (url) => new Request(url, { cache: "reload" });
 

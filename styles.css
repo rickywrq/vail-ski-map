@@ -133,6 +133,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .chip.active { background: var(--brand); color: #fff; border-color: var(--brand); }
 .chip.zone { color: var(--accent); }
+.chip.toggle.on { background: #f59e0b; color: #1f2937; border-color: #f59e0b; }
 .chip-sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
 .sym-green { color: var(--green); } .sym-blue { color: var(--blue); }
 .sym-black { color: var(--black); } .sym-dblack { color: var(--dblack); }
