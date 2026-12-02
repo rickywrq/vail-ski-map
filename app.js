@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.7.0";
+  const APP_VERSION = "2.8.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -20,9 +20,17 @@
   };
 
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, arrows: false, slope: false },
+    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, arrows: false, slope: false, slopeRange: [18, 24, 30] },
     store.get("settings", {})
   );
+  function normalizeSlopeRange(raw) {
+    const arr = Array.isArray(raw) && raw.length === 3 ? raw.map((v) => Math.round(Number(v))) : [18, 24, 30];
+    const t1 = Math.max(6, Math.min(38, Number.isFinite(arr[0]) ? arr[0] : 18));
+    const t2 = Math.max(t1 + 2, Math.min(42, Number.isFinite(arr[1]) ? arr[1] : t1 + 6));
+    const t3 = Math.max(t2 + 2, Math.min(45, Number.isFinite(arr[2]) ? arr[2] : t2 + 6));
+    return [t1, t2, t3];
+  }
+  settings.slopeRange = normalizeSlopeRange(settings.slopeRange);
   const saveSettings = () => store.set("settings", settings);
 
   const emptyTrack = () => ({ segments: [], startedAt: null, activeMs: 0, stats: { dist: 0, vert: 0, maxSpd: 0, runs: 0, top: null }, run: { ref: null, down: 0, up: 0 } });
@@ -517,6 +525,39 @@
     }));
   }
 
+  function diffFilterExpr(key) {
+    return {
+      green: ["in", ["get", "difficulty"], ["literal", ["novice", "easy"]]],
+      blue: ["==", ["get", "difficulty"], "intermediate"],
+      black: ["==", ["get", "difficulty"], "advanced"],
+      "double-black": ["==", ["get", "difficulty"], "expert"]
+    }[key];
+  }
+
+  function applySlopeStyle() {
+    if (!mapReady) return;
+    const [t1, t2, t3] = normalizeSlopeRange(settings.slopeRange);
+    const t = resolvedTheme();
+    const p = PAL[t];
+    const d = diffFilterExpr(state.filter);
+    const line = ["==", ["geometry-type"], "LineString"];
+    const lf = d ? ["all", line, d] : line;
+
+    // 2-deg even bins: subtract 1 so odd thresholds like 15/25/35 align cleanly with straddling bins
+    const b1 = t1 - 1;
+    const b2 = Math.max(b1 + 1, t2 - 1);
+    const b3 = Math.max(b2 + 1, t3 - 1);
+
+    const steepCond = [">=", ["get", "deg"], b1];
+    map.setFilter("steep-halo", d ? ["all", d, steepCond] : steepCond);
+    map.setPaintProperty("steep-halo", "line-color", ["step", ["get", "deg"], "#facc15", b2, "#f97316", b3, "#dc2626"]);
+
+    map.setFilter("slope-labels", ["all", lf, ["has", "max_deg"], [">=", ["get", "max_deg"], Math.max(8, t1)], [">=", ["coalesce", ["get", "len_m"], 0], 120]]);
+    map.setPaintProperty("slope-labels", "text-color", t === "dark"
+      ? ["step", ["get", "max_deg"], p.lUnk, t1, "#fde047", t2, "#fb923c", t3, "#f87171"]
+      : ["step", ["get", "max_deg"], p.lUnk, t1, "#b45309", t2, "#c2410c", t3, "#b91c1c"]);
+  }
+
   function applyOverlayToggles() {
     if (!mapReady) return;
     const vis = (on) => (on ? "visible" : "none");
@@ -524,24 +565,8 @@
     map.setLayoutProperty("lift-arrows", "visibility", vis(settings.arrows));
     map.setLayoutProperty("steep-halo", "visibility", vis(settings.slope));
     map.setLayoutProperty("slope-labels", "visibility", vis(settings.slope));
-    document.querySelectorAll(".chip[data-toggle]").forEach((b) => {
-      const on = !!settings[b.dataset.toggle];
-      b.classList.toggle("on", on);
-      b.setAttribute("aria-pressed", String(on));
-    });
+    applySlopeStyle();
   }
-
-  document.querySelectorAll(".chip[data-toggle]").forEach((b) => b.addEventListener("click", () => {
-    const key = b.dataset.toggle;
-    settings[key] = !settings[key];
-    saveSettings();
-    applyOverlayToggles();
-    if (settings[key] && mapReady && map.getZoom() < 13.5) {
-      toast(key === "arrows" ? "放大到「区域」级别即可看到方向箭头" : "放大即可看到陡坡高亮（黄≥25° 橙≥30° 红≥35°）和最陡角度");
-    } else if (settings[key] && key === "slope") {
-      toast("陡坡高亮：黄 ≥25° · 橙 ≥30° · 红 ≥35°；数字为该雪道最陡处");
-    }
-  }));
 
   function applyTheme() {
     const t = resolvedTheme();
@@ -574,9 +599,7 @@
     set("track-line", "line-color", p.track);
     set("target-line", "line-color", p.target);
     set("slope-labels", "text-halo-color", p.halo);
-    set("slope-labels", "text-color", t === "dark"
-      ? ["step", ["get", "max_deg"], p.lUnk, 25, "#fde047", 30, "#fb923c", 35, "#f87171"]
-      : ["step", ["get", "max_deg"], p.lUnk, 25, "#b45309", 30, "#c2410c", 35, "#b91c1c"]);
+    applySlopeStyle();
     if (map.getLayer("run-arrows")) {
       map.setLayoutProperty("run-arrows", "icon-image", runTriExpr(t));
       map.setLayoutProperty("lift-arrows", "icon-image", `tri-lift-${t}`);
@@ -608,8 +631,8 @@
         { id: "accuracy-fill", type: "fill", source: "accuracy", paint: { "fill-color": "#2563eb", "fill-opacity": 0.13 } },
         { id: "accuracy-line", type: "line", source: "accuracy", paint: { "line-color": "#2563eb", "line-width": 1.2, "line-opacity": 0.45 } },
         { id: "runs-casing", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": p.casing, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.0, 13.5, 6.4, 15, 8.8, 17, 11.4], "line-opacity": 0.9 } },
-        // Steep pitches: translucent halo under the run line (yellow >= 25 deg, orange >= 30, red >= 35)
-        { id: "steep-halo", type: "line", source: "steep", layout: { "line-join": "round", "line-cap": "round", visibility: "none" }, paint: { "line-color": ["match", ["get", "cls"], 35, "#dc2626", 30, "#f97316", "#facc15"], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 5, 15, 16, 17, 23], "line-opacity": 0.58 } },
+        // Steep pitches: translucent halo under the run line (thresholds dynamically applied via applySlopeStyle)
+        { id: "steep-halo", type: "line", source: "steep", layout: { "line-join": "round", "line-cap": "round", visibility: "none" }, paint: { "line-color": ["step", ["get", "deg"], "#facc15", 23, "#f97316", 29, "#dc2626"], "line-width": ["interpolate", ["linear"], ["zoom"], 11, 5, 15, 16, 17, 23], "line-opacity": 0.58 } },
         { id: "runs-line", type: "line", source: "runs", filter: lineOnly, layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk), "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.8, 13.5, 4.2, 15, 6.0, 17, 8.2] } },
         { id: "runs-expert-dash", type: "line", source: "runs", filter: ["all", lineOnly, ["==", ["get", "difficulty"], "expert"]], paint: { "line-color": p.expDash, "line-width": ["interpolate", ["linear"], ["zoom"], 11, 1.8, 13.5, 4.2, 15, 6.0, 17, 8.2], "line-dasharray": [2.2, 2.2] } },
         // Compact downhill triangles embedded strictly inside the run line width
@@ -814,7 +837,7 @@
       if (f.geometry.type === "LineString") out.parts.push(`长度 ${fmtDist(p.len_m ?? lineLength(f.geometry.coordinates))}`);
       if (p.drop_m != null) out.parts.push(`落差 ${fmtAlt(p.drop_m)}`);
       if (p.avg_deg != null) out.parts.push(`平均坡度 ${Math.round(p.avg_deg)}°`);
-      if (p.max_deg != null) out.parts.push(`最陡 ${Math.round(p.max_deg)}°${p.max_deg >= 35 ? " ⚠️" : ""}`);
+      if (p.max_deg != null) out.parts.push(`最陡 ${Math.round(p.max_deg)}°${p.max_deg >= settings.slopeRange[2] ? " ⚠️" : ""}`);
       if (p.ele_top != null) out.parts.push(`${fmtAlt(p.ele_top)} → ${fmtAlt(p.ele_bottom)}`);
       if (p.grooming) out.parts.push(`压雪 ${p.grooming}`);
       if (p.gladed === "yes") out.parts.push("树林道 Glades");
@@ -914,12 +937,7 @@
     state.filter = key;
     const line = ["==", ["geometry-type"], "LineString"];
     const poly = ["==", ["geometry-type"], "Polygon"];
-    const d = {
-      green: ["in", ["get", "difficulty"], ["literal", ["novice", "easy"]]],
-      blue: ["==", ["get", "difficulty"], "intermediate"],
-      black: ["==", ["get", "difficulty"], "advanced"],
-      "double-black": ["==", ["get", "difficulty"], "expert"]
-    }[key];
+    const d = diffFilterExpr(key);
     const lf = d ? ["all", line, d] : line;
     map.setFilter("runs-casing", lf);
     map.setFilter("runs-line", lf);
@@ -927,8 +945,7 @@
     map.setFilter("runs-labels", ["all", lf, ["!=", ["get", "name"], ""]]);
     map.setFilter("runs-expert-dash", ["all", line, ["==", ["get", "difficulty"], key === "all" || key === "double-black" ? "expert" : "__none__"]]);
     map.setFilter("run-arrows", lf);
-    map.setFilter("steep-halo", d || null);
-    map.setFilter("slope-labels", ["all", lf, ["has", "max_deg"], [">=", ["get", "max_deg"], 12], [">=", ["coalesce", ["get", "len_m"], 0], 120]]);
+    applySlopeStyle();
   }
   document.querySelectorAll(".chip[data-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1824,12 +1841,39 @@
   });
 
   // ---------------------------------------------------------------- settings dialog
+  function syncSlopeRangeUI() {
+    const [t1, t2, t3] = settings.slopeRange;
+    $("slope-t1").value = t1;
+    $("slope-t2").value = t2;
+    $("slope-t3").value = t3;
+    $("slope-config").classList.toggle("dimmed", !settings.slope);
+    const key = `${t1},${t2},${t3}`;
+    document.querySelectorAll(".preset-btn[data-slope-preset]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.slopePreset === key);
+    });
+  }
+
+  function updateSlopeRange(nextRange, enableSlope = false) {
+    settings.slopeRange = normalizeSlopeRange(nextRange);
+    if (enableSlope && !settings.slope) {
+      settings.slope = true;
+      $("set-slope").checked = true;
+    }
+    saveSettings();
+    syncSlopeRangeUI();
+    applyOverlayToggles();
+    if (state.selected?.kind === "run") showFeature(state.selected.f, "run");
+  }
+
   function syncSettingsUI() {
     document.querySelectorAll('#theme-seg input').forEach((i) => (i.checked = i.value === settings.theme));
     document.querySelectorAll('#units-seg input').forEach((i) => (i.checked = i.value === settings.units));
     $("set-pois").checked = settings.showPois;
+    $("set-arrows").checked = settings.arrows;
+    $("set-slope").checked = settings.slope;
     $("set-wakelock").checked = settings.wakeLock;
     $("set-autoswitch").checked = settings.autoSwitch;
+    syncSlopeRangeUI();
     $("app-version").textContent = `v${APP_VERSION}`;
   }
 
@@ -1844,6 +1888,34 @@
     refreshUnitsUI();
   }));
   $("set-pois").addEventListener("change", (e) => { settings.showPois = e.target.checked; saveSettings(); applyPoiVisibility(); });
+  $("set-arrows").addEventListener("change", (e) => {
+    settings.arrows = e.target.checked;
+    saveSettings();
+    applyOverlayToggles();
+    if (settings.arrows && mapReady && map.getZoom() < 13.5) toast("放大到「区域」级别即可看到雪道内方向小三角");
+  });
+  $("set-slope").addEventListener("change", (e) => {
+    settings.slope = e.target.checked;
+    saveSettings();
+    syncSlopeRangeUI();
+    applyOverlayToggles();
+    if (settings.slope) {
+      const [t1, t2, t3] = settings.slopeRange;
+      toast(`坡度高亮已开启：黄 ≥${t1}° · 橙 ≥${t2}° · 红 ≥${t3}°`);
+    }
+  });
+  document.querySelectorAll(".preset-btn[data-slope-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const vals = btn.dataset.slopePreset.split(",").map(Number);
+      updateSlopeRange(vals, true);
+      toast(`已切换坡度区间：黄 ≥${settings.slopeRange[0]}° · 橙 ≥${settings.slopeRange[1]}° · 红 ≥${settings.slopeRange[2]}°`);
+    });
+  });
+  ["slope-t1", "slope-t2", "slope-t3"].forEach((id) => {
+    $(id).addEventListener("change", () => {
+      updateSlopeRange([$("slope-t1").value, $("slope-t2").value, $("slope-t3").value], true);
+    });
+  });
   $("set-wakelock").addEventListener("change", (e) => {
     settings.wakeLock = e.target.checked;
     saveSettings();
@@ -2234,6 +2306,17 @@
     maybeShowInstallHint();
     setupMap();
   }
+
+  // Block iOS Safari webpage pinch-zoom & Ctrl+wheel page zoom so gestures only zoom the map
+  ["gesturestart", "gesturechange", "gestureend"].forEach((ev) => {
+    document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+  });
+  document.addEventListener("touchmove", (e) => {
+    if (e.touches.length > 1 && !e.target.closest("#map")) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener("wheel", (e) => {
+    if (e.ctrlKey && !e.target.closest("#map")) e.preventDefault();
+  }, { passive: false });
 
   boot();
 })();

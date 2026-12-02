@@ -43,9 +43,6 @@
       <button class="chip" data-filter="black" type="button"><span class="sym-black">◆</span> 黑</button>
       <button class="chip" data-filter="double-black" type="button"><span class="sym-dblack">◆◆</span> 双黑</button>
       <span class="chip-sep" aria-hidden="true"></span>
-      <button class="chip toggle" data-toggle="arrows" type="button" aria-pressed="false">➜ 方向</button>
-      <button class="chip toggle" data-toggle="slope" type="button" aria-pressed="false">⛰ 坡度</button>
-      <span class="chip-sep" aria-hidden="true"></span>
       <span id="zone-chips" class="zone-chips"></span>
     </div>
 
@@ -280,6 +277,33 @@
         </div>
       </div>
       <label class="setting-row check"><span>显示餐厅/设施图标</span><input type="checkbox" id="set-pois" /></label>
+      <label class="setting-row check"><span>雪道内显示方向小三角</span><input type="checkbox" id="set-arrows" /></label>
+      <label class="setting-row check"><span>显示坡度高亮与最陡角度</span><input type="checkbox" id="set-slope" /></label>
+      <div id="slope-config" class="slope-config">
+        <div class="slope-presets" role="group" aria-label="坡度区间预设">
+          <button type="button" class="preset-btn" data-slope-preset="10,15,20">绿蓝 10/15/20°</button>
+          <button type="button" class="preset-btn" data-slope-preset="18,24,30">进阶 18/24/30°</button>
+          <button type="button" class="preset-btn" data-slope-preset="25,30,35">黑道 25/30/35°</button>
+        </div>
+        <div class="slope-inputs">
+          <label class="slope-pill">
+            <span class="sw sw-y" aria-hidden="true"></span>
+            <span>≥</span>
+            <input id="slope-t1" type="number" min="6" max="40" step="1" inputmode="numeric" aria-label="黄色起始坡度" /><span>°</span>
+          </label>
+          <label class="slope-pill">
+            <span class="sw sw-o" aria-hidden="true"></span>
+            <span>≥</span>
+            <input id="slope-t2" type="number" min="8" max="42" step="1" inputmode="numeric" aria-label="橙色起始坡度" /><span>°</span>
+          </label>
+          <label class="slope-pill">
+            <span class="sw sw-r" aria-hidden="true"></span>
+            <span>≥</span>
+            <input id="slope-t3" type="number" min="10" max="45" step="1" inputmode="numeric" aria-label="红色起始坡度" /><span>°</span>
+          </label>
+        </div>
+        <p class="hint slope-hint">按个人常滑难度调节：低于黄色阈值的平缓段不高亮。</p>
+      </div>
       <label class="setting-row check"><span>保持屏幕常亮</span><input type="checkbox" id="set-wakelock" /></label>
       <label class="setting-row check"><span>GPS 进入其他雪场时自动切换</span><input type="checkbox" id="set-autoswitch" /></label>
 

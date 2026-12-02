@@ -39,7 +39,8 @@ TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.
 ZOOM = 14
 SAMPLE_M = 10.0
 WINDOW_M = 40.0
-STEEP_CLASSES = (35, 30, 25)  # degrees, checked high -> low
+SLOPE_MIN_DEG = 6   # export slope segments from 6 deg upward in 2-deg bins so UI thresholds are fully customizable
+SLOPE_BIN_DEG = 2
 
 
 class DEM:
@@ -116,11 +117,10 @@ def densify(coords: list[list[float]], step: float = SAMPLE_M) -> list[tuple[flo
     return out
 
 
-def slope_class(deg: float) -> int:
-    for c in STEEP_CLASSES:
-        if deg >= c:
-            return c
-    return 0
+def slope_bin(deg: float) -> int:
+    if deg < SLOPE_MIN_DEG:
+        return 0
+    return min(46, int(deg // SLOPE_BIN_DEG) * SLOPE_BIN_DEG)
 
 
 def enrich_run(f: dict, dem: DEM, steep_out: list) -> None:
@@ -165,28 +165,35 @@ def enrich_run(f: dict, dem: DEM, steep_out: list) -> None:
             piece_deg[i] = math.degrees(math.atan2(abs(elev[j0] - elev[j1]), d))
     p["max_deg"] = round(max(piece_deg), 1) if length >= WINDOW_M * 0.6 else p["avg_deg"]
 
-    # steep segments
+    # Smooth piece_deg slightly (median of 3) & step every 20 m for clean, compact, flicker-free slope segments
+    smooth = [
+        sorted(piece_deg[max(0, i - 1) : min(n, i + 2)])[len(piece_deg[max(0, i - 1) : min(n, i + 2)]) // 2]
+        for i in range(n)
+    ]
+    idxs = list(range(0, n, 2))
+    if idxs[-1] != n - 1:
+        idxs.append(n - 1)
+
     seg: list[list[float]] = []
-    seg_cls = 0
-    seg_max = 0.0
+    seg_bin = 0
 
     def flush():
-        if seg_cls and len(seg) >= 2:
+        if seg_bin and len(seg) >= 2:
+            coords = [[round(a, 5), round(b, 5)] for a, b in seg]
             steep_out.append({
                 "type": "Feature",
-                "properties": {"fid": p["fid"], "resort": p["resort"], "difficulty": p.get("difficulty", "unknown"), "cls": seg_cls, "deg": round(seg_max)},
-                "geometry": {"type": "LineString", "coordinates": [[round(a, 6), round(b, 6)] for a, b in seg]},
+                "properties": {"difficulty": p.get("difficulty", "unknown"), "deg": seg_bin},
+                "geometry": {"type": "LineString", "coordinates": coords},
             })
 
-    for i in range(n):
-        c = slope_class(piece_deg[i])
-        if c != seg_cls:
+    for i in idxs:
+        b = slope_bin(smooth[i])
+        if b != seg_bin:
             if seg:
                 seg.append([pts[i][0], pts[i][1]])
             flush()
-            seg, seg_cls, seg_max = [], c, 0.0
+            seg, seg_bin = [], b
         seg.append([pts[i][0], pts[i][1]])
-        seg_max = max(seg_max, piece_deg[i])
     flush()
 
 
