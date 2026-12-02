@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.1.0";
+  const APP_VERSION = "2.2.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -731,10 +731,80 @@
     if (r.id !== state.resortId) {
       switchResort(r.id, { fly: false, silent: true, center: [p.lng, p.lat] });
     }
-    const opts = { center: [p.lng, p.lat], zoom: Math.max(map.getZoom(), 14.8) };
+    const zoom = fly ? Math.max(map.getZoom(), 14.8) : map.getZoom();
+    const opts = { center: lookAheadCenter(p, zoom) };
+    if (fly) opts.zoom = zoom;
     if (state.headingUp && state.heading != null) opts.bearing = state.heading;
     fly ? map.flyTo({ ...opts, duration: 700 }) : map.easeTo({ ...opts, duration: 500 });
   }
+
+  // ---------------------------------------------------------------- quick zoom
+  const QUICK_ZOOM = { mid: 14.2, close: 16.2 };
+  const LOOK_AHEAD_MIN_ZOOM = 15.5;
+
+  // At close zoom with a known heading, shift the view centre forward so you see what's ahead
+  // (forks, upcoming turns) rather than what's behind you.
+  function lookAheadCenter(p, zoom) {
+    if (state.heading == null || zoom < LOOK_AHEAD_MIN_ZOOM) return [p.lng, p.lat];
+    const metersPerPx = (78271.517 * Math.cos(toRad(p.lat))) / 2 ** zoom;
+    const d = metersPerPx * map.getContainer().clientHeight * 0.2;
+    const b = toRad(state.heading);
+    return [p.lng + (d * Math.sin(b)) / (111320 * Math.cos(toRad(p.lat))), p.lat + (d * Math.cos(b)) / 110540];
+  }
+
+  function hudPadding() {
+    const h = window.innerHeight;
+    const top = document.querySelector(".top-hud").getBoundingClientRect().bottom + 12;
+    const bottom = h - document.querySelector(".bottom-dock").getBoundingClientRect().top + 12;
+    return { top: Math.min(top, h * 0.35), bottom: Math.min(bottom, h * 0.35), left: 66, right: 70 };
+  }
+
+  const resortBoundsCache = {};
+  function resortContentBounds(rid) {
+    if (resortBoundsCache[rid]) return resortBoundsCache[rid];
+    let w = 180, s = 90, e = -180, n = -90;
+    for (const f of [...state.runs, ...state.lifts]) {
+      if (f.properties.resort !== rid) continue;
+      const b = f.bbox;
+      if (b[0] < w) w = b[0]; if (b[1] < s) s = b[1]; if (b[2] > e) e = b[2]; if (b[3] > n) n = b[3];
+    }
+    if (w > e) { const r = state.resortById[rid]; [w, s, e, n] = r.bbox; }
+    return (resortBoundsCache[rid] = [[w, s], [e, n]]);
+  }
+
+  function freshPosInCurrentResort() {
+    const p = state.pos;
+    if (!p || Date.now() - p.t > 120000) return null;
+    const r = resortAt(p.lng, p.lat);
+    return r && r.id === state.resortId ? p : null;
+  }
+
+  function quickZoom(level) {
+    if (level === "overview") {
+      state.follow = false;
+      updateGpsButton();
+      map.fitBounds(resortContentBounds(state.resortId), { padding: hudPadding(), bearing: map.getBearing(), duration: 700 });
+      return;
+    }
+    const zoom = QUICK_ZOOM[level];
+    const p = freshPosInCurrentResort();
+    if (p) {
+      state.follow = true;
+      updateGpsButton();
+      map.easeTo({ center: lookAheadCenter(p, zoom), zoom, duration: 650 });
+    } else {
+      map.easeTo({ zoom, duration: 550 });
+      if (level === "close" && state.watchId === null) toast("开启 GPS 后，近景会跟随你并显示前方路线");
+    }
+  }
+
+  function updateZoomButtons() {
+    const z = map.getZoom();
+    const level = z >= 15.4 ? "close" : z >= 13.5 ? "mid" : "overview";
+    document.querySelectorAll(".zoom-group [data-zoom]").forEach((b) => b.classList.toggle("active", b.dataset.zoom === level));
+  }
+
+  document.querySelectorAll(".zoom-group [data-zoom]").forEach((b) => b.addEventListener("click", () => quickZoom(b.dataset.zoom)));
 
   function onPosition(position) {
     const c = position.coords;
@@ -1639,6 +1709,7 @@
       cancelLongPress();
       if (state.follow) { state.follow = false; updateGpsButton(); }
     });
+    map.on("zoomend", updateZoomButtons);
     map.on("rotate", () => {
       $("reset-north-btn").classList.toggle("hidden", Math.abs(map.getBearing()) < 3);
       if (state.coneEl && state.heading != null) state.coneEl.style.transform = `rotate(${state.heading - map.getBearing()}deg)`;
@@ -1693,6 +1764,7 @@
       applyTopo();
       applyPoiVisibility();
       updatePoiLabelField();
+      updateZoomButtons();
       map.getSource("pins").setData(pinsFC());
       updateTrackSource();
       await loadData();

@@ -63,6 +63,22 @@
     </div>
   </header>
 
+  <!-- ============ Quick zoom (left) ============ -->
+  <div class="zoom-group" role="group" aria-label="快速缩放">
+    <button type="button" data-zoom="overview" aria-label="全景：整个雪场">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>全景</span>
+    </button>
+    <button type="button" data-zoom="mid" aria-label="区域：约 1.5 公里范围">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18l6-9 4 6 3-4 5 7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      <span>区域</span>
+    </button>
+    <button type="button" data-zoom="close" aria-label="近景：看分叉和前方拐弯">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V12M12 12L6 4M12 12l6-8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      <span>近景</span>
+    </button>
+  </div>
+
   <!-- ============ Right Floating Controls ============ -->
   <aside class="map-controls" aria-label="地图控制">
     <button id="gps-btn" class="fab" type="button" aria-label="GPS 定位">

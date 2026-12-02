@@ -137,6 +137,24 @@ button, input, select { font: inherit; color: inherit; }
 .primary-btn.big { width: 100%; padding: 14px 12px; font-size: 15px; margin-bottom: 8px; }
 .primary-btn:disabled { opacity: 0.6; }
 
+/* ---------- Left quick-zoom group ---------- */
+.zoom-group {
+  position: fixed; left: 10px; top: calc(var(--safe-top) + 138px); z-index: 19;
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 14px;
+  background: var(--surface); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow);
+}
+.zoom-group button {
+  width: 48px; height: 52px; border: none; background: transparent; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  font-size: 10px; font-weight: 800;
+}
+.zoom-group button + button { border-top: 1px solid var(--border); }
+.zoom-group button svg { width: 19px; height: 19px; }
+.zoom-group button.active { background: var(--accent); color: #fff; }
+.zoom-group button:active { transform: scale(0.94); }
+
 /* ---------- Right FABs ---------- */
 .map-controls {
   position: fixed; right: 10px; top: calc(var(--safe-top) + 138px); z-index: 19;
