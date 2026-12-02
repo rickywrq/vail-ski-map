@@ -81,13 +81,13 @@
 
   <!-- ============ Right Floating Controls ============ -->
   <aside class="map-controls" aria-label="地图控制">
-    <button id="gps-btn" class="fab" type="button" aria-label="GPS 定位">
+    <button id="gps-btn" class="fab" type="button" aria-label="开启定位">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <span>GPS</span>
+      <span>定位</span>
     </button>
-    <button id="compass-btn" class="fab" type="button" aria-label="指南针朝向">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 15.5,12 12,10.5 8.5,12" fill="#dc2626"/><polygon points="12,21 15.5,12 12,13.5 8.5,12" fill="#94a3b8"/><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
-      <span id="compass-label">朝向</span>
+    <button id="reset-north-btn" class="fab hidden" type="button" aria-label="指南针：点击恢复正北朝上">
+      <svg class="north-needle" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,2.5 15.5,12 8.5,12" fill="#dc2626"/><polygon points="12,21.5 15.5,12 8.5,12" fill="#94a3b8"/></svg>
+      <span>正北</span>
     </button>
     <button id="pin-btn" class="fab" type="button" aria-label="添加标记">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-7.2 7-12.5A7 7 0 0 0 5 9.5C5 14.8 12 22 12 22z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="9.5" r="2.5" fill="currentColor"/></svg>
@@ -104,7 +104,6 @@
     <button id="sos-btn" class="fab sos" type="button" aria-label="紧急求助">
       <span class="sos-text">SOS</span>
     </button>
-    <button id="reset-north-btn" class="fab hidden" type="button" aria-label="重置正北"><span class="north-n">N</span><span>正北</span></button>
   </aside>
 
   <!-- ============ Bottom Dock ============ -->

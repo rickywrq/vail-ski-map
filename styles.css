@@ -185,6 +185,8 @@ button, input, select { font: inherit; color: inherit; }
 .fab.tracking { background: var(--brand); color: #fff; border-color: var(--brand); }
 .fab.recording { background: var(--danger); color: #fff; border-color: var(--danger); }
 .fab.recording svg { animation: blink 1.2s steps(2) infinite; }
+.fab.free { color: var(--accent); }
+.north-needle { transition: transform 0.1s linear; }
 .fab.sos { color: var(--danger); }
 .sos-text { font-size: 13px; font-weight: 900; letter-spacing: 0.03em; }
 .north-n { font-size: 15px; font-weight: 800; color: var(--danger); line-height: 1; }

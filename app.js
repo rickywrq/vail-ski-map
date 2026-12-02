@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.4.0";
+  const APP_VERSION = "2.5.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -683,9 +683,31 @@
     }
   }
 
+  // Google-Maps-style location button:
+  //   off ──tap──▶ follow (north up) ──tap──▶ heading (map rotates with you) ──tap──▶ follow (north up) ...
+  //   dragging the map ▶ free ("回到我"); tapping returns to whichever follow mode you were in.
+  //   long-press ▶ stop GPS + compass entirely (battery saver).
+  const GPS_ICONS = {
+    off: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    heading: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l7 18-7-4-7 4z" fill="currentColor"/></svg>'
+  };
+  const GPS_LABELS = { off: "定位", free: "回到我", follow: "正北", heading: "朝向" };
+
+  function gpsMode() {
+    if (state.watchId === null) return "off";
+    if (!state.follow) return "free";
+    return state.headingUp ? "heading" : "follow";
+  }
+
   function updateGpsButton() {
-    $("gps-btn").classList.toggle("active", state.follow);
-    $("gps-btn").classList.toggle("tracking", state.watchId !== null && !state.follow);
+    const btn = $("gps-btn");
+    const mode = gpsMode();
+    if (btn.dataset.mode === mode) return;
+    btn.dataset.mode = mode;
+    btn.classList.toggle("active", mode === "follow" || mode === "heading");
+    btn.classList.toggle("free", mode === "free");
+    btn.innerHTML = `${mode === "heading" ? GPS_ICONS.heading : GPS_ICONS.off}<span>${GPS_LABELS[mode]}</span>`;
+    btn.setAttribute("aria-label", { off: "开启定位", free: "回到当前位置", follow: "跟随中（正北朝上），点击切换为方向跟随", heading: "方向跟随中，点击切换为正北朝上" }[mode]);
   }
 
   function startGps() {
@@ -701,24 +723,59 @@
     if (state.watchId !== null) navigator.geolocation.clearWatch(state.watchId);
     state.watchId = null;
     state.follow = false;
-    $("val-gps-state").textContent = "GPS 已暂停";
+    state.headingUp = false;
+    stopCompass();
+    $("val-gps-state").textContent = "GPS 已关闭";
     updateGpsButton();
   }
 
-  $("gps-btn").addEventListener("click", () => {
-    if (state.watchId === null) {
+  let gpsLongPressed = false;
+  $("gps-btn").addEventListener("click", async () => {
+    if (gpsLongPressed) { gpsLongPressed = false; return; }
+    const mode = gpsMode();
+    if (mode === "off") {
       state.follow = true;
+      state.headingUp = false;
       startGps();
-    } else if (!state.follow) {
+      // Android/desktop need no permission prompt, so start the heading cone straight away
+      if (typeof window.DeviceOrientationEvent?.requestPermission !== "function") ensureCompass();
+    } else if (mode === "free") {
       state.follow = true;
       if (state.pos) centerOnPos(true);
-    } else if (state.recording) {
-      toast("正在记录滑行，GPS 保持开启");
+    } else if (mode === "follow") {
+      const ok = await ensureCompass();
+      state.headingUp = true;
+      if (!ok) toast("未开启指南针：滑行移动时会按行进方向旋转地图");
+      if (state.heading != null) map.easeTo({ bearing: state.heading, center: state.pos ? lookAheadCenter(state.pos, map.getZoom()) : undefined, duration: 400 });
     } else {
-      stopGps();
+      state.headingUp = false;
+      map.easeTo({ bearing: 0, center: state.pos ? lookAheadCenter(state.pos, map.getZoom()) : undefined, duration: 400 });
     }
     updateGpsButton();
   });
+
+  // long-press = turn location off
+  (() => {
+    const btn = $("gps-btn");
+    let t = null;
+    const cancel = () => { clearTimeout(t); t = null; };
+    btn.addEventListener("pointerdown", () => {
+      cancel();
+      gpsLongPressed = false; // a long-press release may or may not emit a click; never let it swallow a later tap
+      t = setTimeout(() => {
+        t = null;
+        if (state.watchId === null) return;
+        gpsLongPressed = true;
+        if (state.recording) { toast("正在记录滑行，GPS 保持开启"); return; }
+        navigator.vibrate?.(25);
+        stopGps();
+        map.easeTo({ bearing: 0, duration: 300 });
+        toast("📴 已关闭定位和指南针（点一下重新开启）");
+      }, 700);
+    });
+    ["pointerup", "pointerleave", "pointercancel"].forEach((ev) => btn.addEventListener(ev, cancel));
+    btn.addEventListener("contextmenu", (e) => e.preventDefault());
+  })();
 
   function centerOnPos(fly) {
     const p = state.pos;
@@ -935,6 +992,9 @@
   }
 
   // ---------------------------------------------------------------- compass / heading
+  // The magnetometer itself costs almost nothing; what costs battery is redrawing the map 60×/s.
+  // So sensor events are filtered (only react to ≥2° changes, ≤10 Hz) and the map only rotates in heading mode.
+  let lastHeadingUI = 0;
   function updateHeadingUI() {
     const h = state.heading;
     if (h == null) return;
@@ -944,11 +1004,11 @@
       state.coneEl.classList.add("visible");
       state.coneEl.style.transform = `rotate(${n - map.getBearing()}deg)`;
     }
-    if (state.headingUp && Date.now() - state.lastHeadingEase > 300) {
+    if (state.headingUp && state.follow && Date.now() - state.lastHeadingEase > 250) {
       const diff = Math.abs(((n - map.getBearing() + 540) % 360) - 180);
       if (diff > 3) {
         state.lastHeadingEase = Date.now();
-        map.easeTo({ bearing: n, duration: 280, center: state.follow && state.pos ? [state.pos.lng, state.pos.lat] : undefined });
+        map.easeTo({ bearing: n, duration: 240, center: state.pos ? lookAheadCenter(state.pos, map.getZoom()) : undefined });
       }
     }
     updateGuide();
@@ -961,46 +1021,43 @@
     if (h == null) return;
     // compensate for landscape screen orientation
     const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
-    state.heading = (h + so + 360) % 360;
+    const next = (h + so + 360) % 360;
+    const now = Date.now();
+    const delta = state.heading == null ? 360 : Math.abs(((next - state.heading + 540) % 360) - 180);
+    if (delta < 2 || now - lastHeadingUI < 100) return;
+    lastHeadingUI = now;
+    state.heading = next;
     updateHeadingUI();
   }
 
   const orientationEvent = "ondeviceorientationabsolute" in window && typeof window.DeviceOrientationEvent?.requestPermission !== "function" ? "deviceorientationabsolute" : "deviceorientation";
 
-  $("compass-btn").addEventListener("click", async () => {
-    const btn = $("compass-btn");
-    if (!state.compass) {
-      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-        try {
-          if ((await DeviceOrientationEvent.requestPermission()) !== "granted") { toast("未授权指南针"); return; }
-        } catch { toast("指南针需要 HTTPS 与用户点击授权"); return; }
-      }
-      window.addEventListener(orientationEvent, onOrientation, true);
-      state.compass = true;
-      btn.classList.add("active");
-      $("compass-label").textContent = "指南针";
-      toast("指南针已开启 · 再点一次：地图跟随朝向");
-    } else if (!state.headingUp) {
-      state.headingUp = true;
-      btn.classList.remove("active");
-      btn.classList.add("tracking");
-      $("compass-label").textContent = "朝向上";
-    } else {
-      window.removeEventListener(orientationEvent, onOrientation, true);
-      state.compass = false;
-      state.headingUp = false;
-      state.heading = null;
-      btn.classList.remove("active", "tracking");
-      $("compass-label").textContent = "朝向";
-      state.coneEl?.classList.remove("visible");
-      $("val-heading").textContent = "--°";
-      map.easeTo({ bearing: 0, duration: 300 });
+  async function ensureCompass() {
+    if (state.compass) return true;
+    if (typeof window.DeviceOrientationEvent?.requestPermission === "function") {
+      try {
+        if ((await DeviceOrientationEvent.requestPermission()) !== "granted") return false;
+      } catch { return false; }
     }
-  });
+    if (!("DeviceOrientationEvent" in window)) return false;
+    window.addEventListener(orientationEvent, onOrientation, true);
+    state.compass = true;
+    return true;
+  }
 
+  function stopCompass() {
+    if (!state.compass) return;
+    window.removeEventListener(orientationEvent, onOrientation, true);
+    state.compass = false;
+    state.heading = null;
+    state.coneEl?.classList.remove("visible");
+    $("val-heading").textContent = "--°";
+  }
+
+  // The compass rose (shown whenever the map is rotated): tap = north up, like Google Maps.
   $("reset-north-btn").addEventListener("click", () => {
     state.headingUp = false;
-    if (state.compass) { $("compass-btn").classList.remove("tracking"); $("compass-btn").classList.add("active"); $("compass-label").textContent = "指南针"; }
+    updateGpsButton();
     map.easeTo({ bearing: 0, pitch: 0, duration: 400 });
   });
 
@@ -1732,9 +1789,11 @@
       attributionControl: false,
       dragRotate: true,
       pitchWithRotate: false,
+      maxPitch: 0,
       localIdeographFontFamily: "'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', sans-serif"
     });
     map.touchZoomRotate.enableRotation();
+    map.touchPitch.disable(); // flat 2D only, never tilt into 3D
     scaleControl = new maplibregl.ScaleControl({ maxWidth: 100, unit: imperial() ? "imperial" : "metric" });
     map.addControl(scaleControl, "bottom-left");
 
@@ -1742,9 +1801,14 @@
       cancelLongPress();
       if (state.follow) { state.follow = false; updateGpsButton(); }
     });
+    // A manual two-finger rotate while in heading mode drops back to plain follow (Google Maps behaviour)
+    map.on("rotatestart", (e) => {
+      if (e.originalEvent && state.headingUp) { state.headingUp = false; updateGpsButton(); }
+    });
     map.on("zoomend", updateZoomButtons);
     map.on("rotate", () => {
       $("reset-north-btn").classList.toggle("hidden", Math.abs(map.getBearing()) < 3);
+      $("reset-north-btn").querySelector(".north-needle").style.transform = `rotate(${-map.getBearing()}deg)`;
       if (state.coneEl && state.heading != null) state.coneEl.style.transform = `rotate(${state.heading - map.getBearing()}deg)`;
       if (state.target) updateGuide();
     });
@@ -1832,6 +1896,7 @@
     updateSun();
     syncSettingsUI();
     updateTrackUI();
+    updateGpsButton();
     maybeShowInstallHint();
     setupMap();
   }
