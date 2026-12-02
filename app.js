@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.2.0";
+  const APP_VERSION = "2.3.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -438,7 +438,7 @@
     const z = currentResort().zones[Number(btn.dataset.zone)];
     state.follow = false;
     updateGpsButton();
-    map.flyTo({ center: z.center, zoom: z.zoom, bearing: 0, duration: 800 });
+    flyToZone(z);
   });
 
   function resortMaxBounds(r) {
@@ -646,7 +646,7 @@
     }
     if (f.geometry.type === "LineString" && kind !== "lift") {
       const b = f.bbox;
-      map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: { top: 170, bottom: 260, left: 40, right: 80 }, maxZoom: 16, duration: 700 });
+      map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: { top: 20, bottom: 130, left: 20, right: 20 }, maxZoom: 16, duration: 700 });
     } else {
       map.flyTo({ center: a, zoom: Math.max(map.getZoom(), 15), duration: 700 });
     }
@@ -747,16 +747,46 @@
   function lookAheadCenter(p, zoom) {
     if (state.heading == null || zoom < LOOK_AHEAD_MIN_ZOOM) return [p.lng, p.lat];
     const metersPerPx = (78271.517 * Math.cos(toRad(p.lat))) / 2 ** zoom;
-    const d = metersPerPx * map.getContainer().clientHeight * 0.2;
+    const pad = map.getPadding();
+    const visibleH = map.getContainer().clientHeight - pad.top - pad.bottom;
+    const d = metersPerPx * visibleH * 0.25;
     const b = toRad(state.heading);
     return [p.lng + (d * Math.sin(b)) / (111320 * Math.cos(toRad(p.lat))), p.lat + (d * Math.cos(b)) / 110540];
   }
 
+  // Visible map area = screen minus the persistent overlays (search + chips on top, telemetry/guide at the bottom,
+  // zoom buttons on the left, action buttons on the right). Transient things (search dropdown, banners,
+  // the feature card) are deliberately ignored so the map doesn't jump around while you use them.
   function hudPadding() {
     const h = window.innerHeight;
-    const top = document.querySelector(".top-hud").getBoundingClientRect().bottom + 12;
-    const bottom = h - document.querySelector(".bottom-dock").getBoundingClientRect().top + 12;
-    return { top: Math.min(top, h * 0.35), bottom: Math.min(bottom, h * 0.35), left: 66, right: 70 };
+    const top = $("chip-row").getBoundingClientRect().bottom + 10;
+    const guide = $("guide-bar");
+    const bottomEl = guide.classList.contains("hidden") ? document.querySelector(".telemetry-bar") : guide;
+    const bottom = h - bottomEl.getBoundingClientRect().top + 10;
+    const left = document.querySelector(".zoom-group").getBoundingClientRect().right + 6;
+    const right = window.innerWidth - document.querySelector(".map-controls").getBoundingClientRect().left + 6;
+    return { top: Math.min(top, h * 0.35), bottom: Math.min(bottom, h * 0.4), left: Math.min(left, 80), right: Math.min(right, 80) };
+  }
+
+  let lastPadKey = "";
+  function applyMapPadding(animate = true) {
+    if (!mapReady) return;
+    const pad = hudPadding();
+    const key = JSON.stringify(pad);
+    if (key === lastPadKey) return;
+    lastPadKey = key;
+    animate ? map.easeTo({ padding: pad, duration: 250 }) : map.setPadding(pad);
+  }
+
+  // Fit a zone so its intended extent (designed as full-screen centre+zoom) fits inside the visible area.
+  function flyToZone(z) {
+    const el = map.getContainer();
+    const mpp = (78271.517 * Math.cos(toRad(z.center[1]))) / 2 ** z.zoom;
+    const halfW = (el.clientWidth / 2) * mpp, halfH = (el.clientHeight / 2) * mpp;
+    const dLng = halfW / (111320 * Math.cos(toRad(z.center[1]))), dLat = halfH / 110540;
+    map.fitBounds([[z.center[0] - dLng, z.center[1] - dLat], [z.center[0] + dLng, z.center[1] + dLat]], {
+      padding: 16, bearing: map.getBearing(), duration: 800
+    });
   }
 
   const resortBoundsCache = {};
@@ -783,7 +813,7 @@
     if (level === "overview") {
       state.follow = false;
       updateGpsButton();
-      map.fitBounds(resortContentBounds(state.resortId), { padding: hudPadding(), bearing: map.getBearing(), duration: 700 });
+      map.fitBounds(resortContentBounds(state.resortId), { padding: 8, bearing: map.getBearing(), duration: 700 });
       return;
     }
     const zoom = QUICK_ZOOM[level];
@@ -1765,6 +1795,12 @@
       applyPoiVisibility();
       updatePoiLabelField();
       updateZoomButtons();
+      applyMapPadding(false);
+      if ("ResizeObserver" in window) {
+        const ro = new ResizeObserver(() => applyMapPadding(true));
+        [$("chip-row"), $("guide-bar"), document.querySelector(".telemetry-bar")].forEach((el) => ro.observe(el));
+      }
+      window.addEventListener("resize", () => applyMapPadding(false));
       map.getSource("pins").setData(pinsFC());
       updateTrackSource();
       await loadData();
