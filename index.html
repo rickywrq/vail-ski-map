@@ -513,6 +513,54 @@
     </div>
   </dialog>
 
+  <!-- ============ New-User Welcome Tip Card ============ -->
+  <dialog id="welcome-dialog" class="sheet welcome-sheet" aria-label="新手使用提示">
+    <div class="dialog-header">
+      <h2>🎿 欢迎使用雪场离线地图</h2>
+      <button id="welcome-close" class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
+    </div>
+    <div class="dialog-body welcome-body">
+      <p class="welcome-lead">点右上角 <strong>⚙️ 设置</strong>，可按需开启更多雪场实用功能：</p>
+      <ul class="welcome-list">
+        <li>
+          <span class="welcome-ico" aria-hidden="true">🧤</span>
+          <div>
+            <strong>手套模式 / 清爽模式</strong>
+            <span>戴雪镜手套一键放大按钮，或极简隐藏界面</span>
+          </div>
+        </li>
+        <li>
+          <span class="welcome-ico" aria-hidden="true">➤</span>
+          <div>
+            <strong>雪道与缆车方向箭头</strong>
+            <span>放大后在雪道内直观看清滑行与上行方向</span>
+          </div>
+        </li>
+        <li>
+          <span class="welcome-ico" aria-hidden="true">🔥</span>
+          <div>
+            <strong>坡度难度热度图</strong>
+            <span>按 18°/24°/30° 标黄橙红陡坡段，阈值可自定义</span>
+          </div>
+        </li>
+        <li>
+          <span class="welcome-ico" aria-hidden="true">🗺</span>
+          <div>
+            <strong>离线底图、3D 地形与更多</strong>
+            <span>一键下载离线包，飞行模式也能定位、看天气与规划路线</span>
+          </div>
+        </li>
+      </ul>
+      <div class="welcome-actions">
+        <button id="welcome-pack-btn" class="primary-btn welcome-pack-btn" type="button">⬇️ 一键下载高清离线地图</button>
+        <div class="welcome-sub-actions">
+          <button id="welcome-settings-btn" class="secondary-btn" type="button">⚙️ 去设置开启</button>
+          <button id="welcome-ok-btn" class="secondary-btn" type="button">先看地图</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="./vendor/maplibre-gl.js"></script>

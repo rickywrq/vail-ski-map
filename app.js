@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.5.2";
+  const APP_VERSION = "4.0.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -59,13 +59,13 @@
   const ALL_DIFFS = ["green", "blue", "black", "double-black"];
   const storedSettings = store.get("settings", {});
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "std", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false },
+    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "hd", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false },
     storedSettings
   );
   if (settings.tempUnit !== "c" && settings.tempUnit !== "f") settings.tempUnit = "c";
   if (!settings.basemap) settings.basemap = settings.topo ? "usgs" : "none";
   if (settings.basemap !== "none" && !BASEMAPS[settings.basemap]) settings.basemap = "esri-topo";
-  if (settings.tileQuality !== "std" && settings.tileQuality !== "hd") settings.tileQuality = "std";
+  if (settings.tileQuality !== "std" && settings.tileQuality !== "hd") settings.tileQuality = "hd";
   if (!settings.packAtByMap || typeof settings.packAtByMap !== "object") settings.packAtByMap = {};
   if (!Array.isArray(settings.diffFilter)) settings.diffFilter = [...ALL_DIFFS];
   settings.diffFilter = ALL_DIFFS.filter((k) => settings.diffFilter.includes(k));
@@ -4002,9 +4002,10 @@
     if (!settings.packAt && navigator.onLine && Date.now() - dismissed > 3 * 86400000) {
       const bmId = activeDownloadBasemapId();
       const bm = BASEMAPS[bmId];
-      const n = allTileUrls(bmId, activeMaxZoom()).length;
+      const maxZ = activeMaxZoom();
+      const n = allTileUrls(bmId, maxZ).length;
       const estMb = Math.max(1, Math.round((n * bm.kbPerTile) / 1024));
-      $("pack-text").textContent = `📦 一键下载 ${bm.label} 离线地图（约 ${estMb} MB）`;
+      $("pack-text").textContent = `📦 一键下载 ${bm.label}${maxZ === 16 ? "高清" : ""}离线地图（约 ${estMb} MB）`;
       $("pack-banner").classList.remove("hidden");
     }
   }
@@ -4120,6 +4121,50 @@
     if (ios && !standalone && !store.get("installDismissed", false)) $("install-banner").classList.remove("hidden");
     $("install-dismiss").addEventListener("click", () => { $("install-banner").classList.add("hidden"); store.set("installDismissed", true); });
   }
+
+  function dismissWelcome() {
+    store.set("welcomeDismissed", true);
+    const dlg = $("welcome-dialog");
+    if (dlg?.open) dlg.close();
+  }
+
+  function maybeShowWelcome() {
+    if (store.get("welcomeDismissed", false)) return;
+    if (document.querySelector("dialog[open]")) return;
+    const dlg = $("welcome-dialog");
+    if (!dlg || dlg.open) return;
+    const packBtn = $("welcome-pack-btn");
+    const setBtn = $("welcome-settings-btn");
+    const bmId = activeDownloadBasemapId();
+    const bm = BASEMAPS[bmId];
+    const maxZ = activeMaxZoom();
+    const hasCurrentPack = Boolean(settings.packAtByMap?.[`${bmId}:${maxZ}`]);
+    const showPack = !hasCurrentPack && navigator.onLine;
+    if (packBtn) {
+      packBtn.classList.toggle("hidden", !showPack);
+      if (showPack) {
+        const n = allTileUrls(bmId, maxZ).length;
+        const estMb = Math.max(1, Math.round((n * bm.kbPerTile) / 1024));
+        packBtn.textContent = `⬇️ 一键下载${maxZ === 16 ? "高清" : ""}离线地图（约 ${estMb} MB）`;
+      }
+    }
+    if (setBtn) {
+      setBtn.classList.toggle("primary-btn", !showPack);
+      setBtn.classList.toggle("secondary-btn", showPack);
+    }
+    dlg.showModal();
+  }
+
+  $("welcome-dialog").addEventListener("close", () => store.set("welcomeDismissed", true));
+  $("welcome-ok-btn").addEventListener("click", dismissWelcome);
+  $("welcome-pack-btn").addEventListener("click", () => {
+    dismissWelcome();
+    downloadOfflinePack();
+  });
+  $("welcome-settings-btn").addEventListener("click", () => {
+    dismissWelcome();
+    openSettingsDialog();
+  });
 
   function handleHash() {
     if (location.hash.length <= 1) return false;
@@ -4331,6 +4376,7 @@
       if (state.target) startGps();
       loadWeather(state.resortId, false);
       registerSW();
+      if (!hashMoved) setTimeout(maybeShowWelcome, 650);
     });
   }
 
