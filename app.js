@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.2.2";
+  const APP_VERSION = "3.3.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -29,11 +29,39 @@
     }
   };
 
+  const BASEMAPS = {
+    "esri-topo": {
+      label: "Esri 现代地形",
+      cache: "skimap-tiles-esri-topo",
+      url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`,
+      tileUrl: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+      lightOpacity: 0.72, darkOpacity: 0.56, darkBright: 0.55, kbPerTile: 13
+    },
+    usgs: {
+      label: "USGS 地形图",
+      cache: "skimap-tiles-usgs",
+      url: (z, x, y) => `https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/${z}/${y}/${x}`,
+      tileUrl: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}",
+      lightOpacity: 0.58, darkOpacity: 0.52, darkBright: 0.55, kbPerTile: 19
+    },
+    satellite: {
+      label: "Esri 卫星航拍",
+      cache: "skimap-tiles-satellite",
+      url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
+      tileUrl: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      lightOpacity: 0.88, darkOpacity: 0.78, darkBright: 0.85, kbPerTile: 18
+    }
+  };
   const ALL_DIFFS = ["green", "blue", "black", "double-black"];
+  const storedSettings = store.get("settings", {});
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false },
-    store.get("settings", {})
+    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "std", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false },
+    storedSettings
   );
+  if (!settings.basemap) settings.basemap = settings.topo ? "usgs" : "none";
+  if (settings.basemap !== "none" && !BASEMAPS[settings.basemap]) settings.basemap = "esri-topo";
+  if (settings.tileQuality !== "std" && settings.tileQuality !== "hd") settings.tileQuality = "std";
+  if (!settings.packAtByMap || typeof settings.packAtByMap !== "object") settings.packAtByMap = {};
   if (!Array.isArray(settings.diffFilter)) settings.diffFilter = [...ALL_DIFFS];
   settings.diffFilter = ALL_DIFFS.filter((k) => settings.diffFilter.includes(k));
   function normalizeSlopeRange(raw) {
@@ -620,8 +648,7 @@
     const p = PAL[t];
     const set = (id, prop, val) => { if (map.getLayer(id)) map.setPaintProperty(id, prop, val); };
     set("bg", "background-color", p.bg);
-    set("topo", "raster-opacity", p.topoOpacity);
-    set("topo", "raster-brightness-max", p.topoBright);
+    applyBasemapPaint();
     set("runs-area", "fill-color", diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk));
     set("runs-area", "fill-opacity", p.area);
     set("runs-casing", "line-color", p.casing);
@@ -664,14 +691,12 @@
       version: 8,
       glyphs,
       sources: {
-        topo: { type: "raster", tiles: ["https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}"], tileSize: 256, maxzoom: 15 },
         runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(), steep: empty(),
         skied: empty(), routeRuns: empty(), routeLifts: empty(),
         track: empty(), target: empty(), accuracy: empty(), highlight: empty()
       },
       layers: [
         { id: "bg", type: "background", paint: { "background-color": p.bg } },
-        { id: "topo", type: "raster", source: "topo", layout: { visibility: "none" }, paint: { "raster-opacity": p.topoOpacity } },
         { id: "runs-area", type: "fill", source: "runs", filter: ["==", ["geometry-type"], "Polygon"], paint: { "fill-color": diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk), "fill-opacity": p.area } },
         { id: "accuracy-fill", type: "fill", source: "accuracy", paint: { "fill-color": "#2563eb", "fill-opacity": 0.13 } },
         { id: "accuracy-line", type: "line", source: "accuracy", paint: { "line-color": "#2563eb", "line-width": 1.2, "line-opacity": 0.45 } },
@@ -732,9 +757,33 @@
     });
   }
 
-  function applyTopo() {
-    if (mapReady) map.setLayoutProperty("topo", "visibility", settings.topo ? "visible" : "none");
-    $("topo-toggle-btn").textContent = settings.topo ? "隐藏等高线底图" : "显示等高线底图";
+  let mountedBasemapKey = "";
+  function applyBasemapPaint() {
+    if (!mapReady || !map.getLayer("basemap-layer")) return;
+    const bm = BASEMAPS[settings.basemap];
+    if (!bm) return;
+    const dark = resolvedTheme() === "dark";
+    map.setPaintProperty("basemap-layer", "raster-opacity", dark ? bm.darkOpacity : bm.lightOpacity);
+    map.setPaintProperty("basemap-layer", "raster-brightness-max", dark ? bm.darkBright : 1);
+  }
+
+  function applyBasemap() {
+    if (!mapReady) return;
+    const id = settings.basemap;
+    const maxzoom = settings.tileQuality === "hd" ? 16 : 15;
+    const key = id === "none" ? "none" : `${id}:${maxzoom}`;
+    if (key === mountedBasemapKey) {
+      applyBasemapPaint();
+      return;
+    }
+    mountedBasemapKey = key;
+    if (map.getLayer("basemap-layer")) map.removeLayer("basemap-layer");
+    if (map.getSource("basemap-src")) map.removeSource("basemap-src");
+    const bm = BASEMAPS[id];
+    if (!bm) return;
+    map.addSource("basemap-src", { type: "raster", tiles: [bm.tileUrl], tileSize: 256, maxzoom });
+    map.addLayer({ id: "basemap-layer", type: "raster", source: "basemap-src" }, "runs-area");
+    applyBasemapPaint();
   }
 
   // ---------------------------------------------------------------- data
@@ -2503,6 +2552,8 @@
     applyModes();
     document.querySelectorAll('#theme-seg input').forEach((i) => (i.checked = i.value === settings.theme));
     document.querySelectorAll('#units-seg input').forEach((i) => (i.checked = i.value === settings.units));
+    document.querySelectorAll('#basemap-seg input').forEach((i) => (i.checked = i.value === settings.basemap));
+    document.querySelectorAll('#quality-seg input').forEach((i) => (i.checked = i.value === settings.tileQuality));
     $("set-pois").checked = settings.showPois;
     $("set-arrows").checked = settings.arrows;
     $("set-slope").checked = settings.slope;
@@ -2630,23 +2681,42 @@
     }
   });
 
-  $("topo-toggle-btn").addEventListener("click", () => { settings.topo = !settings.topo; saveSettings(); applyTopo(); });
+  document.querySelectorAll('#basemap-seg input').forEach((i) => i.addEventListener("change", () => {
+    settings.basemap = i.value;
+    settings.topo = i.value !== "none";
+    saveSettings();
+    applyBasemap();
+    updatePackInfo();
+    updateCacheStats();
+  }));
+  document.querySelectorAll('#quality-seg input').forEach((i) => i.addEventListener("change", () => {
+    settings.tileQuality = i.value;
+    saveSettings();
+    applyBasemap();
+    updatePackInfo();
+    updateCacheStats();
+  }));
 
   const lng2x = (lng, z) => Math.floor(((lng + 180) / 360) * 2 ** z);
   const lat2y = (lat, z) => Math.floor(((1 - Math.log(Math.tan(toRad(lat)) + 1 / Math.cos(toRad(lat))) / Math.PI) / 2) * 2 ** z);
 
-  // One-tap offline pack: app shell + latest trail data + USGS US Topo contour tiles for EVERY resort (z11–15).
-  // The topo source has maxzoom 15, so MapLibre over-zooms the cached z15 tiles when you zoom in further.
-  const TILE_CACHE_NAME = "skimap-tiles-usgs";
-  const TOPO_MIN_Z = 11, TOPO_MAX_Z = 15;
-  function allTileUrls() {
+  // One-tap offline pack: app shell + latest trail data + selected basemap tiles (std z11-15 or hd z11-16)
+  const TOPO_MIN_Z = 11;
+  function activeDownloadBasemapId() {
+    return settings.basemap !== "none" && BASEMAPS[settings.basemap] ? settings.basemap : "esri-topo";
+  }
+  function activeMaxZoom() {
+    return settings.tileQuality === "hd" ? 16 : 15;
+  }
+  function allTileUrls(bmId = activeDownloadBasemapId(), maxZ = activeMaxZoom()) {
+    const bm = BASEMAPS[bmId] || BASEMAPS["esri-topo"];
     const set = new Set();
     for (const r of state.resorts) {
       const [w, s, e, n] = r.bbox;
-      for (let z = TOPO_MIN_Z; z <= TOPO_MAX_Z; z++) {
+      for (let z = TOPO_MIN_Z; z <= maxZ; z++) {
         for (let x = lng2x(w, z); x <= lng2x(e, z); x++) {
           for (let y = lat2y(n, z); y <= lat2y(s, z); y++) {
-            set.add(`https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/${z}/${y}/${x}`);
+            set.add(bm.url(z, x, y));
           }
         }
       }
@@ -2680,6 +2750,11 @@
     if (!navigator.onLine) { toast("需要联网（建议在酒店 Wi-Fi 下操作）"); return; }
     if (!("caches" in window)) { toast("当前环境不支持离线缓存"); return; }
 
+    const bmId = activeDownloadBasemapId();
+    const bm = BASEMAPS[bmId];
+    const maxZ = activeMaxZoom();
+    const qLabel = maxZ === 16 ? "高清 z16" : "标准 z15";
+
     packRunning = true;
     packCancelled = false;
     const settingsBtn = $("topo-cache-btn");
@@ -2698,7 +2773,7 @@
 
     let finalNote = "";
     try {
-      // 1) app shell + latest trail data for all resorts (goes through the service worker into its caches)
+      // 1) app shell + latest trail data for all resorts
       progress("正在更新雪道数据... 0%");
       const appFiles = ["./", "./index.html", "./styles.css", "./router.js", "./app.js", "./resorts.json", "./manifest.json", "./vendor/maplibre-gl.js", "./vendor/maplibre-gl.css",
         "./vendor/glyphs/Noto%20Sans%20Regular/0-255.pbf", "./vendor/glyphs/Noto%20Sans%20Bold/0-255.pbf", "./icons/apple-touch-icon.png"];
@@ -2706,9 +2781,9 @@
       await loadData({ cache: "no-store" });
       if (packCancelled) return;
 
-      // 2) USGS Topo contour tiles for every resort (safe against SW concurrent cache.put on iOS standalone PWA)
-      const cache = await caches.open(TILE_CACHE_NAME);
-      const urls = allTileUrls();
+      // 2) Selected basemap tiles for every resort (safe against SW concurrent cache.put on iOS standalone PWA)
+      const cache = await caches.open(bm.cache);
+      const urls = allTileUrls(bmId, maxZ);
       const todo = [];
       for (const url of urls) if (!(await cache.match(url))) todo.push(url);
       const total = todo.length;
@@ -2717,53 +2792,58 @@
 
       if (total === 0) {
         settings.packAt = Date.now();
-        finalNote = `✅ 全部 ${urls.length} 张地形图已就绪，无需重复下载`;
+        settings.packAtByMap[`${bmId}:${maxZ}`] = settings.packAt;
+        finalNote = `✅ ${bm.label}（${qLabel}）全部 ${urls.length} 张已就绪，无需重复下载`;
         progress(finalNote);
         toast(finalNote, 3200);
       } else {
-        progress(`下载地形图 0% · 0/${total}`);
+        progress(`下载 ${bm.label} 0% · 0/${total}`);
         const worker = async () => {
           while (todo.length && !packCancelled) {
             const url = todo.shift();
             const resp = await fetchTileWithRetry(url, 2);
             if (packCancelled) break;
             if (resp) {
-              // Avoid double-writing if the service worker already cached this tile during fetch
               try {
                 if (!(await cache.match(url))) await cache.put(url, resp);
               } catch {
-                // Ignore harmless race if SW wrote simultaneously; verify tile is cached
                 if (!(await cache.match(url))) failed++;
               }
             } else {
               failed++;
             }
             done++;
-            progress(`下载地形图 ${Math.round((done / total) * 100)}% · ${done}/${total}${failed ? ` · 失败 ${failed}` : ""}`);
+            progress(`下载 ${bm.label} ${Math.round((done / total) * 100)}% · ${done}/${total}${failed ? ` · 失败 ${failed}` : ""}`);
           }
         };
-        await Promise.all([worker(), worker(), worker(), worker()]);
+        const concurrency = maxZ === 16 ? 6 : 4;
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
         const names = state.resorts.map((r) => r.name).join(" + ");
         if (packCancelled) {
-          finalNote = `已暂停下载（已缓存 ${already + done - failed}/${urls.length} 张，下次会接着下）`;
+          finalNote = `已暂停下载（${bm.label} 已缓存 ${already + done - failed}/${urls.length} 张，下次会接着下）`;
           progress(finalNote);
           toast("已暂停下载，已缓存的瓦片已保留");
         } else if (failed) {
-          finalNote = `⚠️ 已下载 ${already + done - failed}/${urls.length} 张，${failed} 张失败，再点一次只补下载缺的部分`;
+          finalNote = `⚠️ ${bm.label} 已下载 ${already + done - failed}/${urls.length} 张，${failed} 张失败，再点一次只补下载缺的部分`;
           progress(finalNote);
           toast(finalNote, 4000);
         } else {
           settings.packAt = Date.now();
-          finalNote = `✅ ${names} 全部离线地形图已就绪 (${urls.length} 张)`;
+          settings.packAtByMap[`${bmId}:${maxZ}`] = settings.packAt;
+          finalNote = `✅ ${names} · ${bm.label}（${qLabel}）已全部离线就绪 (${urls.length} 张)`;
           progress(finalNote);
-          toast(`✅ ${names} 全部离线可用，可以开飞行模式测试了`, 4000);
+          toast(`✅ ${bm.label} 全部离线可用，可以开飞行模式测试了`, 4000);
           setTimeout(() => $("pack-banner").classList.add("hidden"), 3500);
         }
       }
-      if (!packCancelled && !settings.topo) settings.topo = true;
+      if (!packCancelled && settings.basemap === "none") {
+        settings.basemap = bmId;
+        settings.topo = true;
+      }
       saveSettings();
-      applyTopo();
+      syncSettingsUI();
+      applyBasemap();
     } catch (err) {
       finalNote = `❌ 下载出错：${err?.message || "网络或存储受限，请稍后重试"}`;
       progress(finalNote);
@@ -2772,8 +2852,8 @@
       packRunning = false;
       $("pack-cancel").classList.add("hidden");
       if (bannerBtn) bannerBtn.disabled = false;
-      if (settingsBtn) settingsBtn.textContent = "⬇️ 一键下载全部离线地图（Vail + Beaver Creek）";
-      if (!finalNote) updatePackInfo();
+      updatePackInfo();
+      if (finalNote) $("topo-progress").textContent = finalNote;
       updateCacheStats();
     }
   }
@@ -2783,9 +2863,18 @@
   });
 
   function updatePackInfo() {
-    const n = allTileUrls().length;
-    const when = settings.packAt ? `上次下载：${new Date(settings.packAt).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}` : "尚未下载";
-    if (!packRunning) $("topo-progress").textContent = `包含两个雪场的雪道数据 + 等高线底图（${n} 张瓦片，约 ${Math.round(n * 0.025)} MB）。${when}`;
+    const bmId = activeDownloadBasemapId();
+    const bm = BASEMAPS[bmId];
+    const maxZ = activeMaxZoom();
+    const n = allTileUrls(bmId, maxZ).length;
+    const estMb = Math.max(1, Math.round((n * bm.kbPerTile) / 1024));
+    const qLabel = maxZ === 16 ? "高清 z16" : "标准 z15";
+    const ts = settings.packAtByMap?.[`${bmId}:${maxZ}`];
+    const when = ts ? `上次完整下载：${new Date(ts).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}` : "尚未下载此档位";
+    if (!packRunning) {
+      $("topo-cache-btn").textContent = `⬇️ 下载 ${bm.label}（${qLabel} · 约 ${estMb} MB）`;
+      $("topo-progress").textContent = `包含 Vail + Beaver Creek 双雪场雪道数据 + ${bm.label}（${n} 张瓦片）。${when}`;
+    }
   }
 
   $("topo-cache-btn").addEventListener("click", downloadOfflinePack);
@@ -2795,7 +2884,11 @@
   function maybeOfferPack() {
     const dismissed = store.get("packDismissed", 0);
     if (!settings.packAt && navigator.onLine && Date.now() - dismissed > 3 * 86400000) {
-      $("pack-text").textContent = `📦 一键下载全部离线地图（约 ${Math.round(allTileUrls().length * 0.025)} MB）`;
+      const bmId = activeDownloadBasemapId();
+      const bm = BASEMAPS[bmId];
+      const n = allTileUrls(bmId, activeMaxZoom()).length;
+      const estMb = Math.max(1, Math.round((n * bm.kbPerTile) / 1024));
+      $("pack-text").textContent = `📦 一键下载 ${bm.label} 离线地图（约 ${estMb} MB）`;
       $("pack-banner").classList.remove("hidden");
     }
   }
@@ -2804,20 +2897,27 @@
   async function updateCacheStats() {
     if (!("caches" in window)) return;
     try {
-      let shell = 0, tiles = 0;
+      let shell = 0, totalTiles = 0, activeTiles = 0;
+      const bmId = activeDownloadBasemapId();
+      const bm = BASEMAPS[bmId];
       for (const name of await caches.keys()) {
         const n = (await (await caches.open(name)).keys()).length;
-        if (name.includes("tiles")) tiles += n; else shell += n;
+        if (name.includes("tiles")) {
+          totalTiles += n;
+          if (name === bm.cache) activeTiles = n;
+        } else {
+          shell += n;
+        }
       }
-      $("stat-cache").textContent = shell + tiles;
+      $("stat-cache").textContent = shell + totalTiles;
       const offline = !navigator.onLine;
       const pill = $("offline-btn");
-      const totalTiles = allTileUrls().length;
-      const tileNote = tiles >= totalTiles && totalTiles > 0
-        ? `等高线底图 ✅ (${tiles}/${totalTiles} 张)`
-        : tiles > 0
-          ? `等高线底图部分缓存 (${tiles}/${totalTiles} 张)`
-          : "等高线底图未下载（可点下方一键下载）";
+      const need = allTileUrls(bmId, activeMaxZoom()).length;
+      const tileNote = activeTiles >= need && need > 0
+        ? `${bm.label} ✅ (${activeTiles}/${need} 张)`
+        : activeTiles > 0
+          ? `${bm.label} 已缓存 ${activeTiles}/${need} 张`
+          : `${bm.label} 未下载（可点下方一键下载）`;
       if (shell >= 15) {
         pill.classList.toggle("ready", !offline);
         pill.classList.toggle("offline", offline);
@@ -3012,7 +3112,7 @@
       applyTheme();
       applyFilter();
       applyOverlayToggles();
-      applyTopo();
+      applyBasemap();
       applyPoiVisibility();
       updatePoiLabelField();
       updateZoomButtons();

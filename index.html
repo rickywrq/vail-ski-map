@@ -423,13 +423,28 @@
       <label class="setting-row check"><span>保持屏幕常亮</span><input type="checkbox" id="set-wakelock" /></label>
       <label class="setting-row check"><span>GPS 进入其他雪场时自动切换</span><input type="checkbox" id="set-autoswitch" /></label>
 
-      <h3>离线数据</h3>
-      <button id="topo-cache-btn" class="primary-btn big" type="button">⬇️ 一键下载全部离线地图（Vail + Beaver Creek）</button>
+      <h3>底图与离线下载</h3>
+      <div class="setting-row stack">
+        <span>底图样式</span>
+        <div class="seg compact four" id="basemap-seg">
+          <label><input type="radio" name="basemap" value="none" /><span>纯矢量</span></label>
+          <label><input type="radio" name="basemap" value="esri-topo" /><span>Esri地形</span></label>
+          <label><input type="radio" name="basemap" value="usgs" /><span>USGS地形</span></label>
+          <label><input type="radio" name="basemap" value="satellite" /><span>卫星航拍</span></label>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>离线清晰度</span>
+        <div class="seg compact" id="quality-seg">
+          <label><input type="radio" name="quality" value="std" /><span>标准 z15 (~10MB)</span></label>
+          <label><input type="radio" name="quality" value="hd" /><span>高清 z16 (~28MB)</span></label>
+        </div>
+      </div>
+      <button id="topo-cache-btn" class="primary-btn big" type="button" style="margin-top: 10px;">⬇️ 下载当前底图离线包（Vail + Beaver Creek）</button>
       <p class="hint" id="topo-progress">--</p>
       <p class="hint" id="data-updated">--</p>
       <div class="dialog-actions wrap">
         <button id="check-update-btn" class="secondary-btn" type="button">只检查雪道数据更新</button>
-        <button id="topo-toggle-btn" class="secondary-btn" type="button">显示等高线底图</button>
       </div>
 
       <h3>导出</h3>
@@ -450,7 +465,7 @@
       <div class="dialog-actions">
         <button id="refresh-cache-btn" class="secondary-btn danger" type="button">清空缓存并重新下载</button>
       </div>
-      <p class="hint small">雪道数据 © OpenStreetMap contributors (ODbL) · 地形等高线 © USGS National Map · <span id="app-version"></span></p>
+      <p class="hint small">雪道数据 © OpenStreetMap (ODbL) · 底图 © USGS National Map / Esri · <span id="app-version"></span></p>
     </div>
   </dialog>
 

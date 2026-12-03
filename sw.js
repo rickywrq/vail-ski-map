@@ -3,10 +3,14 @@
  * - Ski data (data/*.json): stale-while-revalidate, network-first when the page asks with cache:"no-store"
  * - Topo tiles: cache-first, persisted across versions
  */
-const VERSION = "3.2.2";
+const VERSION = "3.3.0";
 const SHELL_CACHE = `skimap-shell-${VERSION}`;
 const DATA_CACHE = "skimap-data";
-const TILE_CACHE = "skimap-tiles-usgs";
+const TILE_CACHES = [
+  "skimap-tiles-usgs",
+  "skimap-tiles-esri-topo",
+  "skimap-tiles-satellite"
+];
 const RESORTS = ["vail", "beavercreek"];
 
 const SHELL = [
@@ -48,7 +52,7 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    const keep = new Set([SHELL_CACHE, DATA_CACHE, TILE_CACHE]);
+    const keep = new Set([SHELL_CACHE, DATA_CACHE, ...TILE_CACHES]);
     for (const key of await caches.keys()) if (!keep.has(key)) await caches.delete(key);
     await self.clients.claim();
   })());
@@ -65,10 +69,15 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  // Topo raster tiles (USGS National Map): cache-first, safe await cache.put for iOS WebKit
-  if (url.hostname.endsWith("nationalmap.gov")) {
+  // Raster basemap tiles (USGS Topo, Esri World Topo, Esri World Imagery): cache-first, safe await cache.put
+  let tileCacheName = null;
+  if (url.hostname.endsWith("nationalmap.gov")) tileCacheName = "skimap-tiles-usgs";
+  else if (url.hostname.endsWith("arcgisonline.com") && url.pathname.includes("/World_Topo_Map/")) tileCacheName = "skimap-tiles-esri-topo";
+  else if (url.hostname.endsWith("arcgisonline.com") && url.pathname.includes("/World_Imagery/")) tileCacheName = "skimap-tiles-satellite";
+
+  if (tileCacheName) {
     event.respondWith((async () => {
-      const cache = await caches.open(TILE_CACHE);
+      const cache = await caches.open(tileCacheName);
       const hit = await cache.match(req.url);
       if (hit) return hit;
       try {
