@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.5.0";
+  const APP_VERSION = "3.5.1";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -918,6 +918,8 @@
 
   function sync3dCenterElevation() {
     if (!mapReady || !state.terrain3d || terrainBusy || syncingElev || !map.getTerrain()) return false;
+    // MapLibre v5.24.1 easeTo()/flyTo()/fitBounds() leave _elevationFreeze=true when freezeElevation is unset.
+    if (!map.isMoving()) map._elevationFreeze = false;
     const ev = getTerrainElev(map.getCenter());
     if (ev == null) return false;
     const cur = map.getCenterElevation?.() || 0;
@@ -957,6 +959,7 @@
     const c = safeCenter(keepCenter, map.getCenter());
     const z = Number.isFinite(keepZoom) ? keepZoom : map.getZoom();
     const b = Number.isFinite(keepBearing) ? keepBearing : map.getBearing();
+    map._elevationFreeze = false;
     try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
     // Free DEM GPU textures so iOS Safari stays well under its WebGL memory cap in 2D
     try { if (map.getSource("terrain-dem")) map.removeSource("terrain-dem"); } catch { /* ignore */ }
@@ -973,6 +976,7 @@
     if (!terrainBusy) return;
     cancelTerrainPending();
     terrainBusy = false;
+    map._elevationFreeze = false;
     if (state.terrain3d) {
       if (map.getTerrain()) {
         terrainApplied = true;
@@ -1028,6 +1032,8 @@
           return;
         }
         if (!map.getTerrain()) {
+          // Clear MapLibre v5.24.1 leaked _elevationFreeze so DEM arrival clamps elevation on the exact same frame (no 2nd-toggle jump)
+          map._elevationFreeze = false;
           try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.0 }); } catch { /* ignore */ }
         }
         map.triggerRepaint();
@@ -1052,10 +1058,16 @@
           // Keep current bearing (no dizzying 180° spin) and tilt cleanly in place at safe mountain altitude
           const targetZoom = Math.min(anchorZoom, 13.8);
           const ev = getTerrainElev(anchor);
+          map._elevationFreeze = false;
+          // Lock elevation at pitch=0 before easeTo so MapLibre's cloned transform starts at true terrain elevation (zero jump)
+          if (ev != null && Math.abs((map.getCenterElevation?.() || 0) - ev) > 1) {
+            map.setCenterElevation?.(ev);
+          }
           const onTiltEnd = () => {
             clearTimeout(safetyTimer);
             setTimeout(() => {
               if (state.terrain3d && mapReady) {
+                map._elevationFreeze = false;
                 map.setMaxZoom(14.6);
               }
               finishTerrainStep(true);
@@ -1068,9 +1080,8 @@
             clearTimeout(safetyTimer);
             map.off("moveend", onTiltEnd);
           };
-          const easeOpts = { center: anchor, zoom: targetZoom, bearing: anchorBearing, pitch: 42, duration: 480 };
-          if (ev != null) easeOpts.elevation = ev;
-          map.easeTo(easeOpts);
+          // freezeElevation:true prevents MapLibre's easeTo from overwriting transform.elevation with 0 and triggers _finalizeElevation() on end
+          map.easeTo({ center: anchor, zoom: targetZoom, bearing: anchorBearing, pitch: 42, freezeElevation: true, duration: 480 });
         };
         const onData = (e) => {
           if (e.sourceId === "terrain-dem" && getTerrainElev(anchor) != null) setTimeout(doTilt, 16);
@@ -1109,7 +1120,7 @@
           clearTimeout(safetyTimer);
           map.off("moveend", onFlatEnd);
         };
-        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0, duration: 320 });
+        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0, freezeElevation: true, duration: 320 });
       } else {
         teardown2d();
       }
