@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.3.0";
+  const APP_VERSION = "3.3.1";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -950,15 +950,28 @@
     updateResortStats();
     updateSun();
     if (!mapReady) return;
+    syncHudOffset();
+    applyMapPadding(false);
     map.setMaxBounds(null);
-    const cam = { center: center || r.center, zoom: center ? Math.max(map.getZoom(), 14.5) : r.zoom, bearing: 0 };
     const done = () => map.setMaxBounds(resortMaxBounds(r));
-    if (fly && changed) {
-      map.once("moveend", done);
-      map.flyTo({ ...cam, duration: 1400 });
+    if (!center && state.runs.length) {
+      const bounds = resortContentBounds(id);
+      if (fly && changed) {
+        map.once("moveend", done);
+        map.fitBounds(bounds, { padding: 8, bearing: 0, duration: 900 });
+      } else {
+        map.fitBounds(bounds, { padding: 8, bearing: 0, duration: 0 });
+        done();
+      }
     } else {
-      map.jumpTo(cam);
-      done();
+      const cam = { center: center || r.center, zoom: center ? Math.max(map.getZoom(), 14.5) : r.zoom, bearing: 0 };
+      if (fly && changed) {
+        map.once("moveend", done);
+        map.flyTo({ ...cam, duration: 1400 });
+      } else {
+        map.jumpTo(cam);
+        done();
+      }
     }
     if (changed && !silent) toast(`已切换到 ${r.fullName}`);
   }
@@ -1536,11 +1549,26 @@
     return [p.lng + (d * Math.sin(b)) / (111320 * Math.cos(toRad(p.lat))), p.lat + (d * Math.cos(b)) / 110540];
   }
 
+  let userMovedMap = false;
+  let lastViewportH = 0;
+
+  function syncHudOffset() {
+    if (settings.cleanMode) return;
+    const chipRow = $("chip-row");
+    if (!chipRow) return;
+    const rect = chipRow.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom > 0) {
+      document.documentElement.style.setProperty("--hud-bottom", `${Math.ceil(rect.bottom + 10)}px`);
+    }
+  }
+
   // Visible map area = screen minus the persistent overlays (search + chips on top, telemetry/guide at the bottom,
   // zoom buttons on the left, action buttons on the right). Transient things (search dropdown, banners,
   // the feature card) are deliberately ignored so the map doesn't jump around while you use them.
   function hudPadding() {
-    const h = window.innerHeight;
+    const container = map?.getContainer();
+    const h = container?.clientHeight || window.innerHeight;
+    const w = container?.clientWidth || window.innerWidth;
     if (settings.cleanMode) {
       const top = ($("clean-exit-btn").getBoundingClientRect().bottom || 48) + 8;
       const guide = $("guide-bar");
@@ -1552,8 +1580,13 @@
     const bottomEl = guide.classList.contains("hidden") ? document.querySelector(".telemetry-bar") : guide;
     const bottom = h - bottomEl.getBoundingClientRect().top + 10;
     const left = document.querySelector(".zoom-group").getBoundingClientRect().right + 6;
-    const right = window.innerWidth - document.querySelector(".map-controls").getBoundingClientRect().left + 6;
-    return { top: Math.min(top, h * 0.35), bottom: Math.min(bottom, h * 0.4), left: Math.min(left, 92), right: Math.min(right, 92) };
+    const right = w - document.querySelector(".map-controls").getBoundingClientRect().left + 6;
+    return {
+      top: Math.max(0, Math.min(top, h * 0.35)),
+      bottom: Math.max(0, Math.min(bottom, h * 0.4)),
+      left: Math.max(0, Math.min(left, 92)),
+      right: Math.max(0, Math.min(right, 92))
+    };
   }
 
   let lastPadKey = "";
@@ -1566,8 +1599,24 @@
     animate ? map.easeTo({ padding: pad, duration: 250 }) : map.setPadding(pad);
   }
 
+  function syncViewport(refitIfUntouched = false) {
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+    syncHudOffset();
+    if (!map) return;
+    map.resize();
+    if (!mapReady) return;
+    applyMapPadding(false);
+    const h = map.getContainer().clientHeight || window.innerHeight;
+    const heightChanged = lastViewportH > 0 && Math.abs(h - lastViewportH) > 16;
+    lastViewportH = h;
+    if (refitIfUntouched && heightChanged && !userMovedMap && !state.target && !state.follow && state.runs.length) {
+      map.fitBounds(resortContentBounds(state.resortId), { padding: 8, bearing: 0, duration: 0 });
+    }
+  }
+
   // Fit a zone so its intended extent (designed as full-screen centre+zoom) fits inside the visible area.
   function flyToZone(z) {
+    userMovedMap = true;
     const el = map.getContainer();
     const mpp = (78271.517 * Math.cos(toRad(z.center[1]))) / 2 ** z.zoom;
     const halfW = (el.clientWidth / 2) * mpp, halfH = (el.clientHeight / 2) * mpp;
@@ -1598,6 +1647,7 @@
   }
 
   function quickZoom(level) {
+    userMovedMap = true;
     if (level === "overview") {
       state.follow = false;
       updateGpsButton();
@@ -2347,6 +2397,9 @@
     if (document.visibilityState === "visible") {
       updateWakeLock();
       updateSun();
+      syncViewport();
+      setTimeout(() => syncViewport(), 150);
+      setTimeout(() => syncViewport(), 450);
     } else {
       persistTrack(true);
     }
@@ -2457,7 +2510,11 @@
     if (gb) { gb.classList.toggle("on", !!settings.gloveMode); gb.setAttribute("aria-pressed", String(!!settings.gloveMode)); }
     syncFullscreenUI();
     updateCleanWhere();
-    requestAnimationFrame(() => applyMapPadding(true));
+    requestAnimationFrame(() => {
+      syncHudOffset();
+      if (map) map.resize();
+      applyMapPadding(true);
+    });
   }
 
   function isStandalonePwa() {
@@ -2523,7 +2580,7 @@
   ["fullscreenchange", "webkitfullscreenchange"].forEach((ev) => {
     document.addEventListener(ev, () => {
       syncFullscreenUI();
-      requestAnimationFrame(() => applyMapPadding(false));
+      requestAnimationFrame(() => syncViewport());
     });
   });
 
@@ -2985,7 +3042,8 @@
   }
 
   function handleHash() {
-    if (location.hash.length <= 1) return;
+    if (location.hash.length <= 1) return false;
+    let moved = false;
     const params = new URLSearchParams(location.hash.slice(1));
     const pin = params.get("pin");
     const resort = params.get("resort");
@@ -3002,10 +3060,12 @@
           if (r) switchResort(r.id, { fly: false, silent: true, center: [ln, la] });
           map.jumpTo({ center: [ln, la], zoom: 15.5 });
           startTargetForPin(p);
+          moved = true;
         }
       }
     }
     history.replaceState(null, "", location.pathname + location.search);
+    return moved;
   }
 
   // ---------------------------------------------------------------- map setup
@@ -3044,12 +3104,17 @@
     mountScaleControl();
 
     map.on("dragstart", () => {
+      userMovedMap = true;
       cancelLongPress();
       if (state.follow) { state.follow = false; updateGpsButton(); }
     });
     // A manual two-finger rotate while in heading mode drops back to plain follow (Google Maps behaviour)
     map.on("rotatestart", (e) => {
+      if (e.originalEvent) userMovedMap = true;
       if (e.originalEvent && state.headingUp) { state.headingUp = false; updateGpsButton(); }
+    });
+    map.on("zoomstart", (e) => {
+      if (e.originalEvent) userMovedMap = true;
     });
     map.on("zoomend", updateZoomButtons);
     map.on("rotate", () => {
@@ -3116,16 +3181,32 @@
       applyPoiVisibility();
       updatePoiLabelField();
       updateZoomButtons();
-      applyMapPadding(false);
+      syncViewport();
       if ("ResizeObserver" in window) {
-        const ro = new ResizeObserver(() => applyMapPadding(true));
+        const ro = new ResizeObserver(() => {
+          syncHudOffset();
+          applyMapPadding(true);
+        });
         [$("chip-row"), $("guide-bar"), document.querySelector(".telemetry-bar")].forEach((el) => ro.observe(el));
       }
-      window.addEventListener("resize", () => applyMapPadding(false));
+      window.addEventListener("resize", () => syncViewport(true));
+      window.visualViewport?.addEventListener("resize", () => syncViewport(true));
+      window.addEventListener("pageshow", () => {
+        syncViewport(true);
+        setTimeout(() => syncViewport(true), 200);
+      });
+      window.addEventListener("orientationchange", () => setTimeout(() => syncViewport(), 250));
+      document.addEventListener("focusout", () => setTimeout(() => syncViewport(), 120));
       map.getSource("pins").setData(pinsFC());
       updateTrackSource();
       await loadData();
-      handleHash();
+      const hashMoved = handleHash();
+      syncViewport();
+      if (!hashMoved && !state.target && !state.follow && state.runs.length) {
+        map.fitBounds(resortContentBounds(state.resortId), { padding: 8, bearing: 0, duration: 0 });
+      }
+      setTimeout(() => syncViewport(true), 180);
+      setTimeout(() => syncViewport(true), 550);
       updateGuide();
       if (state.target) startGps();
       registerSW();

@@ -40,19 +40,25 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 
-html, body {
-  margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh; overflow: hidden;
+html {
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  background: var(--bg);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  position: fixed; inset: 0;
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
   background: var(--bg); color: var(--text);
   touch-action: manipulation;
   overscroll-behavior: none;
-  -webkit-text-size-adjust: 100%;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", sans-serif;
 }
 
 button, input, select { font: inherit; color: inherit; touch-action: manipulation; }
 
 #map {
-  position: fixed; inset: 0;
+  position: fixed; inset: 0; width: 100%; height: 100%;
   touch-action: none;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
@@ -190,7 +196,7 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 
 /* ---------- Left quick-zoom group ---------- */
 .zoom-group {
-  position: fixed; left: 10px; top: calc(var(--safe-top) + 138px); z-index: 19;
+  position: fixed; left: 10px; top: var(--hud-bottom, calc(var(--safe-top) + 114px)); z-index: 19;
   display: flex; flex-direction: column; overflow: hidden;
   border: 1px solid var(--border); border-radius: 14px;
   background: var(--surface); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
@@ -208,7 +214,7 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 
 /* ---------- Right FABs ---------- */
 .map-controls {
-  position: fixed; right: 10px; top: calc(var(--safe-top) + 138px); z-index: 19;
+  position: fixed; right: 10px; top: var(--hud-bottom, calc(var(--safe-top) + 114px)); z-index: 19;
   display: flex; flex-direction: column; gap: 7px;
 }
 .fab {
@@ -551,11 +557,11 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 :root[data-glove="on"] .filter-opt { padding: 11px 10px; font-size: 16px; gap: 10px; }
 :root[data-glove="on"] .filter-opt input[type="checkbox"] { width: 24px; height: 24px; }
 
-:root[data-glove="on"] .zoom-group { top: calc(var(--safe-top) + 156px); border-width: 1.5px; }
+:root[data-glove="on"] .zoom-group { border-width: 1.5px; }
 :root[data-glove="on"] .zoom-group button { width: 60px; height: 64px; font-size: 12px; gap: 3px; }
 :root[data-glove="on"] .zoom-group button svg { width: 23px; height: 23px; }
 
-:root[data-glove="on"] .map-controls { top: calc(var(--safe-top) + 156px); gap: 10px; }
+:root[data-glove="on"] .map-controls { gap: 10px; }
 :root[data-glove="on"] .fab { width: 60px; height: 60px; font-size: 11.5px; border-width: 1.5px; border-radius: 16px; }
 :root[data-glove="on"] .fab svg { width: 24px; height: 24px; }
 :root[data-glove="on"] .sos-text { font-size: 15px; }
