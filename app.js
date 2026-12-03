@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.4.0";
+  const APP_VERSION = "3.4.1";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -59,9 +59,10 @@
   const ALL_DIFFS = ["green", "blue", "black", "double-black"];
   const storedSettings = store.get("settings", {});
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "std", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false, terrain3d: false },
+    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "std", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false, terrain3d: false },
     storedSettings
   );
+  if (settings.tempUnit !== "c" && settings.tempUnit !== "f") settings.tempUnit = "c";
   if (!settings.basemap) settings.basemap = settings.topo ? "usgs" : "none";
   if (settings.basemap !== "none" && !BASEMAPS[settings.basemap]) settings.basemap = "esri-topo";
   if (settings.tileQuality !== "std" && settings.tileQuality !== "hd") settings.tileQuality = "std";
@@ -768,7 +769,7 @@
       sources: {
         runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(), steep: empty(), steepLabels: empty(),
         skied: empty(), routeRuns: empty(), routeLifts: empty(),
-        track: empty(), target: empty(), accuracy: empty(), highlight: empty()
+        track: empty(), target: empty(), accuracy: empty(), highlight: empty(), profileScrub: empty()
       },
       layers: [
         { id: "bg", type: "background", paint: { "background-color": p.bg } },
@@ -807,7 +808,10 @@
         { id: "pois-labels", type: "symbol", source: "pois", minzoom: 14.0, filter: ["all", ["!=", ["get", "name"], ""], ["!=", ["get", "category"], "lift_station"]], layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 11.2, "text-offset": [0, 1.35], "text-anchor": "top", "text-optional": true }, paint: { "text-color": p.poiText, "text-halo-color": p.halo, "text-halo-width": 2 } },
         // User pins: teardrop map pins with icons (always visible, never culled)
         { id: "pins-icon", type: "symbol", source: "pins", layout: { "icon-image": ["match", ["get", "type"], "meet", "pin-meet", "parking", "pin-parking", "food", "pin-food", "pin-custom"], "icon-anchor": "bottom", "icon-size": ["interpolate", ["linear"], ["zoom"], 11, 0.85, 15, 1.05], "icon-allow-overlap": true, "icon-ignore-placement": true } },
-        { id: "pins-labels", type: "symbol", source: "pins", layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 12.5, "text-offset": [0, 0.35], "text-anchor": "top", "text-allow-overlap": true, "text-ignore-placement": true }, paint: { "text-color": p.pinText, "text-halo-color": p.halo, "text-halo-width": 2.4 } }
+        { id: "pins-labels", type: "symbol", source: "pins", layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Bold"], "text-size": 12.5, "text-offset": [0, 0.35], "text-anchor": "top", "text-allow-overlap": true, "text-ignore-placement": true }, paint: { "text-color": p.pinText, "text-halo-color": p.halo, "text-halo-width": 2.4 } },
+        // AllTrails-style live scrub dot along the selected run when dragging on its elevation profile
+        { id: "profile-scrub-halo", type: "circle", source: "profileScrub", paint: { "circle-radius": 14, "circle-color": "#2563eb", "circle-opacity": 0.25 } },
+        { id: "profile-scrub-dot", type: "circle", source: "profileScrub", paint: { "circle-radius": 6.5, "circle-color": ["coalesce", ["get", "color"], "#2563eb"], "circle-stroke-color": "#ffffff", "circle-stroke-width": 2.6 } }
       ]
     };
   }
@@ -873,14 +877,30 @@
     if (cb) cb.checked = on;
   }
 
+  let terrainGen = 0;
+
   function applyTerrain3d(animatePitch = true) {
     syncTerrain3dUI();
     if (!mapReady) return;
+    const gen = ++terrainGen;
     const on = Boolean(settings.terrain3d);
     const dark = resolvedTheme() === "dark";
+    const anchor = map.getCenter();
+    const anchorZoom = map.getZoom();
+    const anchorBearing = map.getBearing();
+
     if (on) {
       if (!map.getSource("terrain-dem")) {
         map.addSource("terrain-dem", {
+          type: "raster-dem",
+          tiles: [DEM_TILE_URL],
+          tileSize: 256,
+          encoding: "terrarium",
+          maxzoom: DEM_MAX_Z
+        });
+      }
+      if (!map.getSource("terrain-hillshade-dem")) {
+        map.addSource("terrain-hillshade-dem", {
           type: "raster-dem",
           tiles: [DEM_TILE_URL],
           tileSize: 256,
@@ -893,28 +913,60 @@
         map.addLayer({
           id: "terrain-hillshade",
           type: "hillshade",
-          source: "terrain-dem",
+          source: "terrain-hillshade-dem",
           paint: {
-            "hillshade-exaggeration": dark ? 0.38 : 0.28,
+            "hillshade-exaggeration": dark ? 0.36 : 0.25,
             "hillshade-shadow-color": dark ? "#020617" : "#334155",
             "hillshade-highlight-color": dark ? "#475569" : "#ffffff"
           }
         }, before);
       } else {
-        map.setPaintProperty("terrain-hillshade", "hillshade-exaggeration", dark ? 0.38 : 0.28);
+        map.setPaintProperty("terrain-hillshade", "hillshade-exaggeration", dark ? 0.36 : 0.25);
       }
       map.setMaxPitch(65);
       map.touchPitch.enable();
       try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 }); } catch { /* ignore */ }
+
       if (animatePitch && map.getPitch() < 20) {
-        map.easeTo({ pitch: 50, duration: 550 });
+        // Wait for the DEM tile under `anchor` to load while pitch is still 0 so MapLibre's
+        // camera elevation initializes to the real mountain height (~3,200 m) BEFORE tilting —
+        // preventing the camera from pivoting around sea level (0 m) and jumping off-center.
+        let done = false;
+        const doTilt = () => {
+          if (done || gen !== terrainGen || !settings.terrain3d) return;
+          done = true;
+          map.off("sourcedata", onData);
+          map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 48, duration: 500 });
+        };
+        const hasElev = () => {
+          const e = map.queryTerrainElevation?.(anchor);
+          return typeof e === "number" && Number.isFinite(e) && e > 100;
+        };
+        const onData = (e) => {
+          if (e.sourceId === "terrain-dem" && hasElev()) requestAnimationFrame(doTilt);
+        };
+        if (hasElev()) {
+          requestAnimationFrame(doTilt);
+        } else {
+          map.on("sourcedata", onData);
+          setTimeout(doTilt, 650);
+        }
       }
     } else {
-      try { map.setTerrain(null); } catch { /* ignore */ }
-      if (map.getLayer("terrain-hillshade")) map.removeLayer("terrain-hillshade");
-      if (map.getPitch() > 0) map.easeTo({ pitch: 0, duration: 350 });
-      map.touchPitch.disable();
-      map.setMaxPitch(0);
+      const finish2d = () => {
+        if (gen !== terrainGen || settings.terrain3d) return;
+        try { map.setTerrain(null); } catch { /* ignore */ }
+        if (map.getLayer("terrain-hillshade")) map.removeLayer("terrain-hillshade");
+        map.touchPitch.disable();
+        map.setMaxPitch(0);
+        map.jumpTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0 });
+      };
+      if (map.getPitch() > 1) {
+        map.once("moveend", finish2d);
+        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0, duration: 350 });
+      } else {
+        finish2d();
+      }
     }
   }
 
@@ -1083,6 +1135,7 @@
     renderZoneChips();
     updateResortStats();
     updateSun();
+    loadWeather(id, false);
     if (!mapReady) return;
     syncHudOffset();
     applyMapPadding(false);
@@ -1324,6 +1377,7 @@
       skBtn.textContent = done ? "✓ 今日已滑" : "✓ 标记已滑";
     }
     $("feature-card").classList.remove("hidden");
+    document.documentElement.dataset.feature = "on";
 
     let hl = [];
     if (kind === "run") {
@@ -1334,8 +1388,134 @@
     map.getSource("highlight").setData({ type: "FeatureCollection", features: hl });
   }
 
+  let activeProfile = null;
+
+  function setProfileScrubPoint(lngLat, color) {
+    if (!mapReady || !map.getSource("profileScrub")) return;
+    if (!lngLat) {
+      map.getSource("profileScrub").setData({ type: "FeatureCollection", features: [] });
+      return;
+    }
+    map.getSource("profileScrub").setData({
+      type: "FeatureCollection",
+      features: [{ type: "Feature", properties: { color: color || "#2563eb" }, geometry: { type: "Point", coordinates: lngLat } }]
+    });
+  }
+
+  function buildCoordLookup(segs) {
+    const pieces = [];
+    let offset = 0;
+    for (const s of segs) {
+      const coords = s.geometry?.type === "LineString" ? s.geometry.coordinates : null;
+      if (!coords || coords.length < 2) continue;
+      const cum = [0];
+      for (let i = 1; i < coords.length; i++) {
+        cum.push(cum[i - 1] + haversine(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]));
+      }
+      const geomLen = cum[cum.length - 1] || 1;
+      const segLen = s.properties.len_m || geomLen;
+      pieces.push({ start: offset, end: offset + segLen, segLen, coords, cum, geomLen });
+      offset += segLen;
+    }
+    return (dist) => {
+      if (!pieces.length) return null;
+      const target = Math.max(0, Math.min(offset, dist));
+      const p = pieces.find((x) => target <= x.end) || pieces[pieces.length - 1];
+      const frac = p.segLen > 0 ? Math.max(0, Math.min(1, (target - p.start) / p.segLen)) : 0;
+      const gDist = frac * p.geomLen;
+      let i = 1;
+      while (i < p.cum.length - 1 && p.cum[i] < gDist) i++;
+      const d0 = p.cum[i - 1], d1 = p.cum[i];
+      const t = d1 > d0 ? (gDist - d0) / (d1 - d0) : 0;
+      const a = p.coords[i - 1], b = p.coords[i];
+      return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    };
+  }
+
+  function scrubProfileTo(clientX) {
+    const prof = activeProfile;
+    if (!prof) return;
+    const svg = $("feature-profile")?.querySelector("svg");
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const d = frac * prof.totalLen;
+
+    // Interpolate elevation & slope along prof.pts
+    const pts = prof.pts;
+    let i = 1;
+    while (i < pts.length - 1 && pts[i].d < d) i++;
+    const a = pts[i - 1], b = pts[i];
+    const t = b.d > a.d ? (d - a.d) / (b.d - a.d) : 0;
+    const ele = a.ele + (b.ele - a.ele) * t;
+    const deg = t < 0.5 ? a.deg : b.deg;
+    const color = prof.slopeColor(deg);
+
+    const x = prof.xOf(d).toFixed(1);
+    const y = prof.yOf(ele).toFixed(1);
+    const lineEl = $("prof-scrub-line");
+    const dotEl = $("prof-scrub-dot");
+    if (lineEl) {
+      lineEl.setAttribute("x1", x);
+      lineEl.setAttribute("x2", x);
+      lineEl.classList.remove("hidden");
+    }
+    if (dotEl) {
+      dotEl.setAttribute("cx", x);
+      dotEl.setAttribute("cy", y);
+      dotEl.setAttribute("fill", color);
+      dotEl.classList.remove("hidden");
+    }
+    const readout = $("prof-center-label");
+    if (readout) {
+      readout.className = "prof-scrub-tag";
+      readout.textContent = `📍 ${fmtDist(d)} · ${fmtAlt(ele)} · ${Math.round(deg)}°`;
+    }
+    const lngLat = prof.coordAt(d);
+    if (lngLat) {
+      setProfileScrubPoint(lngLat, color);
+      if (mapReady && !map.getBounds().contains(lngLat)) {
+        map.easeTo({ center: lngLat, duration: 180 });
+      }
+    }
+  }
+
+  (() => {
+    const box = $("feature-profile");
+    if (!box) return;
+    let dragging = false;
+    box.addEventListener("pointerdown", (e) => {
+      if (!activeProfile) return;
+      dragging = true;
+      box.setPointerCapture?.(e.pointerId);
+      scrubProfileTo(e.clientX);
+    });
+    box.addEventListener("pointermove", (e) => {
+      if (!dragging || !activeProfile) return;
+      scrubProfileTo(e.clientX);
+    });
+    const end = () => { dragging = false; };
+    box.addEventListener("pointerup", end);
+    box.addEventListener("pointercancel", end);
+    // Prevent iOS Safari/PWA page scroll or map pan while scrubbing the elevation chart
+    box.addEventListener("touchstart", (e) => {
+      if (!activeProfile || e.touches.length !== 1) return;
+      e.stopPropagation();
+      scrubProfileTo(e.touches[0].clientX);
+    }, { passive: true });
+    box.addEventListener("touchmove", (e) => {
+      if (!activeProfile || e.touches.length !== 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      scrubProfileTo(e.touches[0].clientX);
+    }, { passive: false });
+  })();
+
   function renderRunProfile(f) {
     const box = $("feature-profile");
+    activeProfile = null;
+    setProfileScrubPoint(null);
     if (!box) return;
     if (!f) { box.classList.add("hidden"); box.innerHTML = ""; return; }
     const segs = getRunGroup(f).filter((s) => Array.isArray(s.properties?.prof) && s.properties.prof.length >= 2);
@@ -1361,7 +1541,7 @@
     const minE = Math.min(...pts.map((p) => p.ele));
     const maxE = Math.max(...pts.map((p) => p.ele));
     const spanE = Math.max(15, maxE - minE);
-    const W = 320, H = 58, padT = 8, padB = 6, padX = 4;
+    const W = 320, H = 62, padT = 9, padB = 6, padX = 5;
     const xOf = (d) => padX + (d / Math.max(1, totalLen)) * (W - padX * 2);
     const yOf = (e) => padT + (1 - (e - minE) / spanE) * (H - padT - padB);
 
@@ -1391,18 +1571,24 @@
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
         <path d="${areaPath}" fill="${baseColor}" fill-opacity="0.13"/>
         ${lines.join("")}
-        <circle cx="${px}" cy="${py}" r="4" fill="${slopeColor(peak.deg)}" stroke="#fff" stroke-width="1.5"/>
+        <circle cx="${px}" cy="${py}" r="3.6" fill="${slopeColor(peak.deg)}" stroke="#fff" stroke-width="1.5"/>
+        <line id="prof-scrub-line" class="hidden" x1="0" y1="2" x2="0" y2="${H}" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="3,2"/>
+        <circle id="prof-scrub-dot" class="hidden" cx="0" cy="0" r="5" fill="#2563eb" stroke="#fff" stroke-width="2"/>
       </svg>
       <div class="prof-meta-row">
         <span>入口 ${fmtAlt(pts[0].ele)}</span>
-        <span class="prof-peak-tag">最陡 ${peak.deg}°（${peakWhere}）</span>
+        <span id="prof-center-label" class="prof-peak-tag">最陡 ${peak.deg}°（${peakWhere}）· 拖动看位置</span>
         <span>出口 ${fmtAlt(pts[pts.length - 1].ele)}</span>
       </div>`;
     box.classList.remove("hidden");
+    activeProfile = { pts, totalLen, xOf, yOf, slopeColor, coordAt: buildCoordLookup(segs) };
   }
 
   function hideFeature() {
     state.selected = null;
+    activeProfile = null;
+    setProfileScrubPoint(null);
+    document.documentElement.dataset.feature = "off";
     $("feature-card").classList.add("hidden");
     const box = $("feature-profile");
     if (box) { box.classList.add("hidden"); box.innerHTML = ""; }
@@ -1793,6 +1979,8 @@
     }
   }
 
+  let lastBottomPad = 126;
+
   // Visible map area = screen minus the persistent overlays (search + chips on top, telemetry/guide at the bottom,
   // zoom buttons on the left, action buttons on the right). Transient things (search dropdown, banners,
   // the feature card) are deliberately ignored so the map doesn't jump around while you use them.
@@ -1809,7 +1997,12 @@
     const top = $("chip-row").getBoundingClientRect().bottom + 10;
     const guide = $("guide-bar");
     const bottomEl = guide.classList.contains("hidden") ? document.querySelector(".telemetry-bar") : guide;
-    const bottom = h - bottomEl.getBoundingClientRect().top + 10;
+    const bottomRect = bottomEl.getBoundingClientRect();
+    let bottom = lastBottomPad;
+    if (bottomRect.height > 0) {
+      bottom = h - bottomRect.top + 10;
+      lastBottomPad = bottom;
+    }
     const left = document.querySelector(".zoom-group").getBoundingClientRect().right + 6;
     const right = w - document.querySelector(".map-controls").getBoundingClientRect().left + 6;
     return {
@@ -2205,7 +2398,7 @@
     $("pin-dialog").showModal();
   }
 
-  $("pin-btn").addEventListener("click", () => openPinDialog());
+  $("pin-btn")?.addEventListener("click", () => openPinDialog());
   $("pin-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const pp = state.pendingPin;
@@ -2380,7 +2573,7 @@
     85: ["🌨️", "阵雪"], 86: ["❄️", "强阵雪"],
     95: ["⛈️", "雷暴"], 96: ["⛈️", "雷暴冰雹"], 99: ["⛈️", "强雷暴"]
   };
-  const fmtTemp = (c) => (c == null || Number.isNaN(c) ? "--" : imperial() ? `${Math.round((c * 9) / 5 + 32)}°F` : `${Math.round(c)}°C`);
+  const fmtTemp = (c) => (c == null || Number.isNaN(c) ? "--" : settings.tempUnit === "f" ? `${Math.round((c * 9) / 5 + 32)}°F` : `${Math.round(c)}°C`);
   const fmtWind = (kmh) => (kmh == null || Number.isNaN(kmh) ? "--" : imperial() ? `${Math.round(kmh * 0.621371)} mph` : `${Math.round(kmh)} km/h`);
   const fmtSnow = (cm) => {
     if (cm == null || Number.isNaN(cm)) return "--";
@@ -2420,8 +2613,25 @@
     descEl.textContent = `${tip}（今日日落 ${f(sunset)}）`;
   }
 
+  function updateWeatherFab(payload) {
+    const iconEl = $("weather-fab-icon");
+    const tempEl = $("weather-fab-temp");
+    if (!iconEl || !tempEl) return;
+    if (!payload || !payload.summit) {
+      iconEl.textContent = "❄️";
+      tempEl.textContent = "天气";
+      return;
+    }
+    const sw = WMO[payload.summit.code] || ["⛅", "多云"];
+    iconEl.textContent = sw[0];
+    tempEl.textContent = fmtTemp(payload.summit.temp);
+  }
+
   function renderWeatherData(r, payload) {
     $("wx-resort-title").textContent = `${r.fullName}`;
+    const uBtn = $("wx-unit-btn");
+    if (uBtn) uBtn.textContent = settings.tempUnit === "f" ? "°F" : "°C";
+    updateWeatherFab(payload);
     renderSolarAspectCard(r);
     const wp = r.weather;
     if (wp) {
@@ -2569,7 +2779,17 @@
     }
   }
 
+  $("wx-unit-btn").addEventListener("click", () => {
+    settings.tempUnit = settings.tempUnit === "f" ? "c" : "f";
+    saveSettings();
+    renderWeatherData(currentResort(), store.get(`weather:${state.resortId}`, null));
+  });
   $("wx-refresh-btn").addEventListener("click", () => loadWeather(state.resortId, true));
+  $("weather-fab").addEventListener("click", () => {
+    state.nearbyTab = "weather";
+    renderNearby();
+    $("nearby-dialog").showModal();
+  });
   $("open-weather-btn").addEventListener("click", () => {
     $("info-dialog").close();
     state.nearbyTab = "weather";
@@ -2686,7 +2906,12 @@
   });
 
   document.querySelectorAll("#nearby-dialog .tab").forEach((b) => b.addEventListener("click", () => { state.nearbyTab = b.dataset.tab; renderNearby(); }));
-  $("nearby-btn").addEventListener("click", () => { renderNearby(); $("nearby-dialog").showModal(); });
+  $("nearby-btn").addEventListener("click", () => {
+    if (state.recording) state.nearbyTab = "track";
+    else if (state.nearbyTab === "weather") state.nearbyTab = "lifts";
+    renderNearby();
+    $("nearby-dialog").showModal();
+  });
 
   // ---------------------------------------------------------------- track recording
   function currentSegment() {
@@ -2788,9 +3013,10 @@
   }
 
   function updateTrackUI() {
-    const btn = $("track-btn");
-    btn.classList.toggle("recording", state.recording);
-    $("track-label").textContent = state.recording ? "记录中" : "记录";
+    const btn = $("nearby-btn");
+    if (btn) btn.classList.toggle("recording", state.recording);
+    const lbl = $("more-label");
+    if (lbl) lbl.textContent = state.recording ? "记录中" : "更多";
     const mini = $("track-mini");
     if (state.recording) {
       mini.classList.remove("hidden");
@@ -2799,7 +3025,7 @@
     if ($("nearby-dialog").open && state.nearbyTab === "track") renderTrackStats();
   }
 
-  $("track-btn").addEventListener("click", () => { state.nearbyTab = "track"; renderNearby(); $("nearby-dialog").showModal(); });
+  $("track-mini").addEventListener("click", () => { state.nearbyTab = "track"; renderNearby(); $("nearby-dialog").showModal(); });
   $("track-toggle").addEventListener("click", () => { state.recording ? stopRecording() : startRecording(); renderTrackStats(); });
   $("track-clear").addEventListener("click", () => {
     if (!confirm("清空全部滑行记录？")) return;
@@ -3710,7 +3936,12 @@
         setTimeout(() => syncViewport(true), 200);
       });
       window.addEventListener("orientationchange", () => setTimeout(() => syncViewport(), 250));
-      document.addEventListener("focusout", () => setTimeout(() => syncViewport(), 120));
+      document.addEventListener("focusout", () => setTimeout(() => {
+        if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+        syncAppHeight();
+        const ch = map?.getContainer()?.clientHeight || 0;
+        if (ch && lastViewportH && Math.abs(ch - lastViewportH) > 4) syncViewport();
+      }, 150));
       window.addEventListener("scroll", () => {
         const f = document.activeElement;
         if (!(f && /^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName)) && (window.scrollX || window.scrollY)) {
@@ -3729,6 +3960,7 @@
       setTimeout(() => syncViewport(true), 550);
       updateGuide();
       if (state.target) startGps();
+      loadWeather(state.resortId, false);
       registerSW();
     });
   }

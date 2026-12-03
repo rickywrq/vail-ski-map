@@ -108,17 +108,13 @@
 
   <!-- ============ Right Floating Controls ============ -->
   <aside class="map-controls" aria-label="地图控制">
-    <button id="pin-btn" class="fab" type="button" aria-label="添加标记">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-7.2 7-12.5A7 7 0 0 0 5 9.5C5 14.8 12 22 12 22z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="9.5" r="2.5" fill="currentColor"/></svg>
-      <span>标记</span>
+    <button id="weather-fab" class="fab weather-fab" type="button" aria-label="雪场天气与降雪">
+      <span id="weather-fab-icon" class="wx-fab-icon" aria-hidden="true">❄️</span>
+      <span id="weather-fab-temp" class="wx-fab-temp">天气</span>
     </button>
-    <button id="nearby-btn" class="fab" type="button" aria-label="附近缆车与标记">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <span>附近</span>
-    </button>
-    <button id="track-btn" class="fab" type="button" aria-label="滑行记录">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>
-      <span id="track-label">记录</span>
+    <button id="nearby-btn" class="fab" type="button" aria-label="更多：附近缆车、设施、路线、标记与记录">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="18.5" cy="12" r="2" fill="currentColor"/></svg>
+      <span id="more-label">更多</span>
     </button>
     <button id="sos-btn" class="fab sos" type="button" aria-label="紧急求助">
       <span class="sos-text">SOS</span>
@@ -269,7 +265,10 @@
             <strong id="wx-resort-title">--</strong>
             <span id="wx-updated" class="wx-sub">尚未刷新</span>
           </div>
-          <button id="wx-refresh-btn" class="secondary-btn wx-refresh" type="button">🔄 刷新</button>
+          <div class="wx-head-actions">
+            <button id="wx-unit-btn" class="secondary-btn wx-unit-btn" type="button" aria-label="切换摄氏度或华氏度">°C</button>
+            <button id="wx-refresh-btn" class="secondary-btn wx-refresh" type="button">🔄 刷新</button>
+          </div>
         </div>
         <div id="wx-alert" class="wx-alert hidden"></div>
         <div id="wx-zones" class="wx-zones">
