@@ -20,6 +20,11 @@
 <body>
   <div id="map" role="application" aria-label="滑雪场离线地图"></div>
 
+  <!-- Clean Mode minimal floating exit pill -->
+  <button id="clean-exit-btn" class="clean-exit hidden" type="button" aria-label="退出清爽模式">
+    <span>👁 退出清爽</span>
+  </button>
+
   <!-- ============ Top HUD ============ -->
   <header class="top-hud">
     <div class="search-bar">
@@ -120,6 +125,7 @@
   <section class="bottom-dock">
     <div class="dock-top-row">
       <div class="dock-left-stack">
+        <div id="clean-where" class="clean-where hidden" aria-live="polite"></div>
         <div id="scale-slot" class="scale-slot"></div>
         <button id="slope-legend" class="slope-legend hidden" type="button" aria-label="当前坡度颜色区间，点击修改">
           <span class="sw sw-y"></span><span id="leg-t1">18°</span>
@@ -330,6 +336,19 @@
       <button class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
     </div>
     <div class="dialog-body">
+      <div class="mode-cards" role="group" aria-label="快捷界面模式">
+        <button id="mode-clean-btn" class="mode-card" type="button" aria-pressed="false">
+          <span class="mode-icon">👁</span>
+          <strong>清爽模式</strong>
+          <small>隐藏多余按钮 · 最大视野</small>
+        </button>
+        <button id="mode-glove-btn" class="mode-card" type="button" aria-pressed="false">
+          <span class="mode-icon">🧤</span>
+          <strong>手套模式</strong>
+          <small>超大按钮 · 戴手套防误触</small>
+        </button>
+      </div>
+
       <div class="stat-grid four">
         <div class="stat-box"><strong id="stat-runs">--</strong><span>雪道段</span></div>
         <div class="stat-box"><strong id="stat-lifts">--</strong><span>缆车</span></div>

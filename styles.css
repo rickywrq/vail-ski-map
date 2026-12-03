@@ -500,6 +500,83 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
   background: var(--surface-strong); border: 1px solid var(--border); cursor: pointer;
 }
 
+/* ---------- Mode Cards in Settings ---------- */
+.mode-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.mode-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left;
+  padding: 11px 12px; border-radius: 13px; border: 1.5px solid var(--border);
+  background: var(--surface-2); cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease;
+}
+.mode-card .mode-icon { font-size: 20px; line-height: 1.1; margin-bottom: 2px; }
+.mode-card strong { font-size: 14px; font-weight: 800; }
+.mode-card small { font-size: 11px; color: var(--muted); }
+.mode-card.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.mode-card.on small { color: rgba(255, 255, 255, 0.82); }
+
+/* ---------- Clean Mode (清爽模式) ---------- */
+.clean-exit {
+  position: fixed; top: calc(var(--safe-top) + 10px); left: 10px; z-index: 22;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  padding: 8px 13px; font-size: 13px; font-weight: 800; box-shadow: var(--shadow); cursor: pointer;
+}
+.clean-where {
+  pointer-events: none;
+  background: var(--surface); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--border); border-radius: 999px;
+  padding: 5px 10px; font-size: 12px; font-weight: 700; box-shadow: var(--shadow);
+  max-width: 68vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+:root[data-clean="on"] .top-hud > *:not(#lastlift-banner):not(#update-banner),
+:root[data-clean="on"] .zoom-group,
+:root[data-clean="on"] .map-controls,
+:root[data-clean="on"] .telemetry-bar {
+  display: none !important;
+}
+:root[data-clean="on"] .top-hud {
+  top: calc(var(--safe-top) + 54px);
+}
+
+/* ---------- Glove Mode (手套模式) ---------- */
+:root[data-glove="on"] .search-bar { padding: 8px 10px; gap: 8px; border-width: 1.5px; }
+:root[data-glove="on"] .resort-picker select { padding: 9px 26px 9px 12px; font-size: 16px; }
+:root[data-glove="on"] .status-pill { padding: 9px 12px; font-size: 13.5px; }
+:root[data-glove="on"] .chip { padding: 10px 14px; font-size: 14.5px; border-width: 1.5px; }
+:root[data-glove="on"] .filter-menu { width: min(270px, 84vw); padding: 10px; gap: 6px; }
+:root[data-glove="on"] .fpreset { padding: 10px 6px; font-size: 13.5px; }
+:root[data-glove="on"] .filter-opt { padding: 11px 10px; font-size: 16px; gap: 10px; }
+:root[data-glove="on"] .filter-opt input[type="checkbox"] { width: 24px; height: 24px; }
+
+:root[data-glove="on"] .zoom-group { top: calc(var(--safe-top) + 156px); border-width: 1.5px; }
+:root[data-glove="on"] .zoom-group button { width: 60px; height: 64px; font-size: 12px; gap: 3px; }
+:root[data-glove="on"] .zoom-group button svg { width: 23px; height: 23px; }
+
+:root[data-glove="on"] .map-controls { top: calc(var(--safe-top) + 156px); gap: 10px; }
+:root[data-glove="on"] .fab { width: 60px; height: 60px; font-size: 11.5px; border-width: 1.5px; border-radius: 16px; }
+:root[data-glove="on"] .fab svg { width: 24px; height: 24px; }
+:root[data-glove="on"] .sos-text { font-size: 15px; }
+
+:root[data-glove="on"] .fab.locate { width: 68px; height: 68px; font-size: 12px; border-width: 2px; border-radius: 50%; }
+:root[data-glove="on"] .fab.locate svg { width: 27px; height: 27px; }
+:root[data-glove="on"] #reset-north-btn { width: 58px; height: 58px; border-radius: 50%; }
+:root[data-glove="on"] .clean-exit { padding: 12px 18px; font-size: 15.5px; border-width: 1.5px; }
+
+:root[data-glove="on"] .icon-btn { min-width: 44px; min-height: 44px; font-size: 19px; }
+:root[data-glove="on"] .mini-btn { padding: 12px 10px; font-size: 14.5px; }
+:root[data-glove="on"] .rdiff { padding: 9px 4px; font-size: 13px; }
+:root[data-glove="on"] .rstep { padding: 6px 10px; font-size: 13px; }
+:root[data-glove="on"] .primary-btn,
+:root[data-glove="on"] .secondary-btn { padding: 14px 12px; font-size: 15px; }
+:root[data-glove="on"] .tab { padding: 10px 12px; font-size: 14.5px; }
+:root[data-glove="on"] .setting-row { padding: 12px 0; font-size: 15.5px; }
+:root[data-glove="on"] .setting-row input[type="checkbox"] { width: 25px; height: 25px; }
+:root[data-glove="on"] .mode-card { padding: 14px; }
+:root[data-glove="on"] .mode-card strong { font-size: 15.5px; }
+:root[data-glove="on"] .slope-legend { padding: 8px 12px; font-size: 13px; }
+:root[data-glove="on"] .metric-value { font-size: 17px; }
+:root[data-glove="on"] .where-row { font-size: 14px; }
+
 .guide-list { margin: 0 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.55; color: var(--muted); }
 .guide-list code { background: var(--surface-2); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
 

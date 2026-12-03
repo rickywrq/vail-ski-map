@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.1.0";
+  const APP_VERSION = "3.2.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -31,7 +31,7 @@
 
   const ALL_DIFFS = ["green", "blue", "black", "double-black"];
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS] },
+    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false },
     store.get("settings", {})
   );
   if (!Array.isArray(settings.diffFilter)) settings.diffFilter = [...ALL_DIFFS];
@@ -1492,13 +1492,19 @@
   // the feature card) are deliberately ignored so the map doesn't jump around while you use them.
   function hudPadding() {
     const h = window.innerHeight;
+    if (settings.cleanMode) {
+      const top = ($("clean-exit-btn").getBoundingClientRect().bottom || 48) + 8;
+      const guide = $("guide-bar");
+      const bottom = !guide.classList.contains("hidden") ? h - guide.getBoundingClientRect().top + 10 : (settings.gloveMode ? 88 : 74);
+      return { top: Math.min(top, h * 0.2), bottom: Math.min(bottom, h * 0.35), left: 16, right: settings.gloveMode ? 84 : 70 };
+    }
     const top = $("chip-row").getBoundingClientRect().bottom + 10;
     const guide = $("guide-bar");
     const bottomEl = guide.classList.contains("hidden") ? document.querySelector(".telemetry-bar") : guide;
     const bottom = h - bottomEl.getBoundingClientRect().top + 10;
     const left = document.querySelector(".zoom-group").getBoundingClientRect().right + 6;
     const right = window.innerWidth - document.querySelector(".map-controls").getBoundingClientRect().left + 6;
-    return { top: Math.min(top, h * 0.35), bottom: Math.min(bottom, h * 0.4), left: Math.min(left, 80), right: Math.min(right, 80) };
+    return { top: Math.min(top, h * 0.35), bottom: Math.min(bottom, h * 0.4), left: Math.min(left, 92), right: Math.min(right, 92) };
   }
 
   let lastPadKey = "";
@@ -1669,6 +1675,19 @@
     }
     state.whereText = text;
     $("where-text").textContent = text;
+    updateCleanWhere();
+  }
+
+  function updateCleanWhere() {
+    const el = $("clean-where");
+    if (!el) return;
+    if (!settings.cleanMode || !state.pos) {
+      el.classList.add("hidden");
+      return;
+    }
+    const alt = state.pos.alt != null ? ` · ${fmtAlt(state.pos.alt)}` : "";
+    el.textContent = `${state.whereText || "📍 已定位"}${alt}`;
+    el.classList.remove("hidden");
   }
 
   // ---------------------------------------------------------------- compass / heading
@@ -2375,7 +2394,45 @@
     if (state.selected?.kind === "run") showFeature(state.selected.f, "run");
   }
 
+  function applyModes() {
+    document.documentElement.dataset.clean = settings.cleanMode ? "on" : "off";
+    document.documentElement.dataset.glove = settings.gloveMode ? "on" : "off";
+    $("clean-exit-btn").classList.toggle("hidden", !settings.cleanMode);
+    if (settings.cleanMode) {
+      closeFilterMenu();
+      $("search-results").classList.add("hidden");
+    }
+    const cb = $("mode-clean-btn");
+    const gb = $("mode-glove-btn");
+    if (cb) { cb.classList.toggle("on", !!settings.cleanMode); cb.setAttribute("aria-pressed", String(!!settings.cleanMode)); }
+    if (gb) { gb.classList.toggle("on", !!settings.gloveMode); gb.setAttribute("aria-pressed", String(!!settings.gloveMode)); }
+    updateCleanWhere();
+    requestAnimationFrame(() => applyMapPadding(true));
+  }
+
+  $("mode-clean-btn").addEventListener("click", () => {
+    settings.cleanMode = !settings.cleanMode;
+    saveSettings();
+    applyModes();
+    if (settings.cleanMode) {
+      $("info-dialog").close();
+      toast("👁 已进入清爽模式 · 点左上角可随时恢复");
+    }
+  });
+  $("clean-exit-btn").addEventListener("click", () => {
+    settings.cleanMode = false;
+    saveSettings();
+    applyModes();
+  });
+  $("mode-glove-btn").addEventListener("click", () => {
+    settings.gloveMode = !settings.gloveMode;
+    saveSettings();
+    applyModes();
+    toast(settings.gloveMode ? "🧤 手套模式已开启：按钮与点击区域已放大" : "已恢复标准按钮尺寸");
+  });
+
   function syncSettingsUI() {
+    applyModes();
     document.querySelectorAll('#theme-seg input').forEach((i) => (i.checked = i.value === settings.theme));
     document.querySelectorAll('#units-seg input').forEach((i) => (i.checked = i.value === settings.units));
     $("set-pois").checked = settings.showPois;
@@ -2791,7 +2848,8 @@
       if (state.suppressClick) { state.suppressClick = false; return; }
       $("search-results").classList.add("hidden");
       closeFilterMenu();
-      const box = [[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]];
+      const padPx = settings.gloveMode ? 20 : 10;
+      const box = [[e.point.x - padPx, e.point.y - padPx], [e.point.x + padPx, e.point.y + padPx]];
       const order = ["pins-icon", "pois-icon", "pois-dot", "lift-base-icon", "lift-base-dot", "lifts-line", "runs-line", "runs-area"];
       const layers = order.filter((id) => map.getLayer(id) && (map.getLayoutProperty(id, "visibility") || "visible") === "visible");
       const hits = map.queryRenderedFeatures(box, { layers });
@@ -2862,6 +2920,7 @@
   // ---------------------------------------------------------------- boot
   async function boot() {
     applyTheme();
+    applyModes();
     let cfg;
     try {
       cfg = await fetch("./resorts.json").then((r) => r.json());
