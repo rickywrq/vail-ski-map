@@ -54,7 +54,15 @@
       <span id="pack-text">📦 一键下载全部离线地图</span>
       <span class="banner-actions">
         <button id="pack-start" type="button">下载</button>
+        <button id="pack-cancel" class="hidden" type="button">取消</button>
         <button id="pack-dismiss" type="button" aria-label="稍后">✕</button>
+      </span>
+    </div>
+    <div id="lastlift-banner" class="banner warn hidden" role="status">
+      <span id="lastlift-text">⏰ 注意末班缆车收车时间</span>
+      <span class="banner-actions">
+        <button id="lastlift-home" type="button">回山脚</button>
+        <button id="lastlift-dismiss" type="button" aria-label="关闭">✕</button>
       </span>
     </div>
     <div id="install-banner" class="banner hidden" role="status">
@@ -100,16 +108,41 @@
 
   <!-- ============ Bottom Dock ============ -->
   <section class="bottom-dock">
-    <div class="locate-controls" aria-label="定位与指南针">
-      <button id="reset-north-btn" class="fab hidden" type="button" aria-label="指南针：点击恢复正北朝上">
-        <svg class="north-needle" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,2.5 15.5,12 8.5,12" fill="#dc2626"/><polygon points="12,21.5 15.5,12 8.5,12" fill="#94a3b8"/></svg>
-        <span>正北</span>
+    <div class="dock-top-row">
+      <button id="slope-legend" class="slope-legend hidden" type="button" aria-label="当前坡度颜色区间，点击修改">
+        <span class="sw sw-y"></span><span id="leg-t1">18°</span>
+        <span class="sw sw-o"></span><span id="leg-t2">24°</span>
+        <span class="sw sw-r"></span><span id="leg-t3">30°</span>
       </button>
-      <button id="gps-btn" class="fab locate" type="button" aria-label="开启定位">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        <span>定位</span>
-      </button>
+      <div class="locate-controls" aria-label="定位与指南针">
+        <button id="reset-north-btn" class="fab hidden" type="button" aria-label="指南针：点击恢复正北朝上">
+          <svg class="north-needle" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,2.5 15.5,12 8.5,12" fill="#dc2626"/><polygon points="12,21.5 15.5,12 8.5,12" fill="#94a3b8"/></svg>
+          <span>正北</span>
+        </button>
+        <button id="gps-btn" class="fab locate" type="button" aria-label="开启定位">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span>定位</span>
+        </button>
+      </div>
     </div>
+
+    <div id="route-bar" class="route-bar hidden" aria-live="polite">
+      <div class="route-head">
+        <div class="route-title-wrap">
+          <strong id="route-title">离线滑行路线</strong>
+          <span id="route-summary">--</span>
+        </div>
+        <button id="route-close" class="icon-btn" type="button" aria-label="清除路线">✕</button>
+      </div>
+      <div class="route-diffs" role="group" aria-label="路线最高难度">
+        <button type="button" class="rdiff" data-rank="1">仅绿</button>
+        <button type="button" class="rdiff active" data-rank="2">绿+蓝(避黑)</button>
+        <button type="button" class="rdiff" data-rank="3">含黑</button>
+        <button type="button" class="rdiff" data-rank="4">全部</button>
+      </div>
+      <div id="route-steps" class="route-steps"></div>
+    </div>
+
     <div id="guide-bar" class="guide-bar hidden" aria-live="polite">
       <div id="guide-arrow" class="guide-arrow" aria-hidden="true">➤</div>
       <div class="guide-text">
@@ -129,8 +162,10 @@
       </div>
       <p id="feature-meta" class="feature-meta"></p>
       <div class="feature-actions">
-        <button id="feature-goto" class="mini-btn" type="button">🧭 导航过去</button>
-        <button id="feature-pin" class="mini-btn" type="button">📍 标记此处</button>
+        <button id="feature-route" class="mini-btn accent" type="button">🗺 滑行路线</button>
+        <button id="feature-goto" class="mini-btn" type="button">🧭 直线</button>
+        <button id="feature-skied" class="mini-btn hidden" type="button">✓ 已滑</button>
+        <button id="feature-pin" class="mini-btn" type="button">📍 标记</button>
         <button id="feature-extra" class="mini-btn hidden" type="button">🗑 删除</button>
       </div>
     </div>
@@ -194,6 +229,7 @@
       <div class="tabs" role="tablist">
         <button role="tab" class="tab active" data-tab="lifts" type="button">🚡 缆车</button>
         <button role="tab" class="tab" data-tab="food" type="button">🍽 设施</button>
+        <button role="tab" class="tab" data-tab="route" type="button">🗺 路线</button>
         <button role="tab" class="tab" data-tab="pins" type="button">📍 标记</button>
         <button role="tab" class="tab" data-tab="track" type="button">📈 记录</button>
       </div>
@@ -202,6 +238,28 @@
     <div class="dialog-body">
       <p class="hint" id="nearby-origin">距离从：地图中心</p>
       <ul id="nearby-list" class="item-list"></ul>
+      <div id="route-panel" class="route-panel hidden">
+        <p class="hint">100% 离线雪道+缆车寻路：严格只走下山雪道和上山缆车，可按难度避开黑道。</p>
+        <label class="field">
+          <span>起点</span>
+          <select id="route-from"></select>
+        </label>
+        <label class="field">
+          <span>终点</span>
+          <select id="route-to"></select>
+        </label>
+        <fieldset class="seg" id="route-rank-group">
+          <legend>允许最高难度</legend>
+          <label><input type="radio" name="rrank" value="1" /><span>● 仅绿道</span></label>
+          <label><input type="radio" name="rrank" value="2" checked /><span>■ 绿+蓝(避黑)</span></label>
+          <label><input type="radio" name="rrank" value="3" /><span>◆ 含黑道</span></label>
+          <label><input type="radio" name="rrank" value="4" /><span>◆◆ 全部</span></label>
+        </fieldset>
+        <div class="dialog-actions">
+          <button id="route-calc-btn" class="primary-btn" type="button">🗺 规划离线路线</button>
+          <button id="route-clear-btn" class="secondary-btn" type="button">清除路线</button>
+        </div>
+      </div>
       <div id="track-panel" class="track-panel hidden">
         <div class="stat-grid">
           <div class="stat-box"><strong id="ts-dist">--</strong><span>滑行距离</span></div>
@@ -210,6 +268,13 @@
           <div class="stat-box"><strong id="ts-runs">--</strong><span>趟数</span></div>
           <div class="stat-box"><strong id="ts-time">--</strong><span>时长</span></div>
           <div class="stat-box"><strong id="ts-top">--</strong><span>最高海拔</span></div>
+        </div>
+        <div class="skied-box">
+          <div class="skied-head">
+            <strong id="skied-count">今日已滑 0 条雪道</strong>
+            <button id="skied-clear" class="link-btn" type="button">清空今日</button>
+          </div>
+          <div id="skied-chips" class="skied-chips"></div>
         </div>
         <p class="hint">记录只在 App 处于前台时进行（iOS 限制）。开启记录时会自动保持屏幕常亮；锁屏期间的轨迹会以直线连接。</p>
         <div class="dialog-actions wrap">
@@ -235,8 +300,9 @@
         <div class="sos-row"><span>附近</span><strong id="sos-near">--</strong></div>
         <div class="sos-row"><span>精度 / 时间</span><strong id="sos-acc">--</strong></div>
       </div>
-      <p class="hint">向 Ski Patrol 或 911 报告上面的<strong>雪道名 + 坐标</strong>。没有自家运营商信号时，911 仍可能通过其他运营商接通；iPhone 14 及以上还支持「卫星紧急求救」。</p>
+      <p class="hint" id="sos-note">向 Ski Patrol 或 911 报告上面的<strong>雪道名 + 坐标</strong>。没有自家运营商信号时，911 仍可能通过其他运营商接通；iPhone 14 及以上还支持「卫星紧急求救」。</p>
       <div class="dialog-actions wrap">
+        <a id="sos-patrol" class="primary-btn patrol-fill" href="tel:9707541911">⛑ 呼叫 Vail Ski Patrol</a>
         <a class="primary-btn danger-fill" href="tel:911">📞 拨打 911</a>
         <button id="sos-copy" class="secondary-btn" type="button">复制位置</button>
         <button id="sos-share" class="secondary-btn" type="button">分享位置</button>
@@ -259,6 +325,9 @@
       </div>
       <p id="dialog-sw-status" class="note">正在检查离线缓存...</p>
       <p id="sun-info" class="hint"></p>
+      <div class="dialog-actions wrap" style="margin-bottom: 10px;">
+        <a id="status-link" class="secondary-btn" href="https://www.vail.com/the-mountain/mountain-conditions/terrain-and-lift-status.aspx" target="_blank" rel="noopener noreferrer">🟢 官方实时雪道/缆车状态 ↗</a>
+      </div>
 
       <h3>显示</h3>
       <div class="setting-row">
@@ -304,6 +373,16 @@
         </div>
         <p class="hint slope-hint">按个人常滑难度调节：低于黄色阈值的平缓段不高亮。</p>
       </div>
+      <label class="setting-row check"><span>高亮今日已滑雪道</span><input type="checkbox" id="set-skied" /></label>
+      <div class="setting-row">
+        <label class="check" style="margin:0;"><input type="checkbox" id="set-lastlift" /><span>末班缆车提醒 (MT)</span></label>
+        <select id="set-lastlift-time" class="time-select" aria-label="末班缆车提醒时间">
+          <option value="14:30">14:30</option>
+          <option value="15:00">15:00</option>
+          <option value="15:15">15:15</option>
+          <option value="15:30">15:30</option>
+        </select>
+      </div>
       <label class="setting-row check"><span>保持屏幕常亮</span><input type="checkbox" id="set-wakelock" /></label>
       <label class="setting-row check"><span>GPS 进入其他雪场时自动切换</span><input type="checkbox" id="set-autoswitch" /></label>
 
@@ -341,6 +420,7 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="./vendor/maplibre-gl.js"></script>
+  <script src="./router.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

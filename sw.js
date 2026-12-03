@@ -3,7 +3,7 @@
  * - Ski data (data/*.json): stale-while-revalidate, network-first when the page asks with cache:"no-store"
  * - Topo tiles: cache-first, persisted across versions
  */
-const VERSION = "2.8.1";
+const VERSION = "3.0.0";
 const SHELL_CACHE = `skimap-shell-${VERSION}`;
 const DATA_CACHE = "skimap-data";
 const TILE_CACHE = "skimap-tiles";
@@ -13,6 +13,7 @@ const SHELL = [
   "./",
   "./index.html",
   "./styles.css",
+  "./router.js",
   "./app.js",
   "./manifest.json",
   "./resorts.json",
