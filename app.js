@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.4.3";
+  const APP_VERSION = "3.4.4";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -877,9 +877,9 @@
     if (cb) cb.checked = on;
   }
 
-  let terrainGen = 0;
+  let terrainBusy = false;
+  let terrainApplied = false;
   let terrainCleanup = null;
-  let terrainAnchor = null;
 
   function cancelTerrainPending() {
     if (terrainCleanup) {
@@ -888,115 +888,200 @@
     }
   }
 
+  function ensureTerrainSources(dark) {
+    if (!map.getSource("terrain-dem")) {
+      map.addSource("terrain-dem", {
+        type: "raster-dem",
+        tiles: [DEM_TILE_URL],
+        tileSize: 256,
+        encoding: "terrarium",
+        maxzoom: DEM_MAX_Z
+      });
+    }
+    if (!map.getSource("terrain-hillshade-dem")) {
+      map.addSource("terrain-hillshade-dem", {
+        type: "raster-dem",
+        tiles: [DEM_TILE_URL],
+        tileSize: 256,
+        encoding: "terrarium",
+        maxzoom: DEM_MAX_Z
+      });
+    }
+    if (!map.getLayer("terrain-hillshade")) {
+      const before = map.getLayer("runs-area") ? "runs-area" : undefined;
+      map.addLayer({
+        id: "terrain-hillshade",
+        type: "hillshade",
+        source: "terrain-hillshade-dem",
+        layout: { visibility: "none" },
+        paint: {
+          "hillshade-exaggeration": dark ? 0.36 : 0.25,
+          "hillshade-shadow-color": dark ? "#020617" : "#334155",
+          "hillshade-highlight-color": dark ? "#475569" : "#ffffff"
+        }
+      }, before);
+    } else {
+      map.setPaintProperty("terrain-hillshade", "hillshade-exaggeration", dark ? 0.36 : 0.25);
+    }
+  }
+
+  function finishTerrainStep(appliedState) {
+    cancelTerrainPending();
+    terrainApplied = appliedState;
+    terrainBusy = false;
+    // Reconcile if user toggled again while this transition was in flight (always in a clean macrotask)
+    if (Boolean(settings.terrain3d) !== terrainApplied) {
+      setTimeout(() => applyTerrain3d(true), 30);
+    }
+  }
+
+  // Called if user grabs/drags/pinches the map mid-transition: yield immediately without snapping camera back
+  function interruptTerrainByUser() {
+    if (!terrainBusy) return;
+    cancelTerrainPending();
+    terrainBusy = false;
+    if (settings.terrain3d) {
+      terrainApplied = true;
+    } else {
+      // User interrupted 3D->2D flatten: safely tear down terrain outside MapLibre's event stack at current pos
+      setTimeout(() => {
+        if (settings.terrain3d || !mapReady) return;
+        try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
+        if (map.getLayer("terrain-hillshade")) map.setLayoutProperty("terrain-hillshade", "visibility", "none");
+        map.touchPitch.disable();
+        map.setMaxPitch(0);
+        const r = currentResort();
+        if (r) map.setMaxBounds(resortMaxBounds(r));
+        terrainApplied = false;
+      }, 0);
+    }
+  }
+
   function applyTerrain3d(animatePitch = true) {
     syncTerrain3dUI();
     if (!mapReady) return;
-    const gen = ++terrainGen;
-    cancelTerrainPending();
-    map.stop();
-
-    const on = Boolean(settings.terrain3d);
+    const want = Boolean(settings.terrain3d);
     const dark = resolvedTheme() === "dark";
-    // Reuse anchor across rapid mid-transition toggles so spamming 2D<->3D never drifts off-center
-    if (!terrainAnchor) {
-      terrainAnchor = { center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing() };
-    }
-    const { center: anchor, zoom: anchorZoom, bearing: anchorBearing } = terrainAnchor;
 
-    if (on) {
-      if (!map.getSource("terrain-dem")) {
-        map.addSource("terrain-dem", {
-          type: "raster-dem",
-          tiles: [DEM_TILE_URL],
-          tileSize: 256,
-          encoding: "terrarium",
-          maxzoom: DEM_MAX_Z
-        });
-      }
-      if (!map.getSource("terrain-hillshade-dem")) {
-        map.addSource("terrain-hillshade-dem", {
-          type: "raster-dem",
-          tiles: [DEM_TILE_URL],
-          tileSize: 256,
-          encoding: "terrarium",
-          maxzoom: DEM_MAX_Z
-        });
-      }
-      if (!map.getLayer("terrain-hillshade")) {
-        const before = map.getLayer("runs-area") ? "runs-area" : undefined;
-        map.addLayer({
-          id: "terrain-hillshade",
-          type: "hillshade",
-          source: "terrain-hillshade-dem",
-          paint: {
-            "hillshade-exaggeration": dark ? 0.36 : 0.25,
-            "hillshade-shadow-color": dark ? "#020617" : "#334155",
-            "hillshade-highlight-color": dark ? "#475569" : "#ffffff"
-          }
-        }, before);
-      } else {
+    // Never tear down / recreate MapLibre WebGL terrain mid-transition: let the current 320-480ms step finish,
+    // then finishTerrainStep() automatically reconciles to the latest settings.terrain3d!
+    if (terrainBusy) return;
+    if (want === terrainApplied) {
+      if (want && map.getLayer("terrain-hillshade")) {
         map.setPaintProperty("terrain-hillshade", "hillshade-exaggeration", dark ? 0.36 : 0.25);
+      }
+      return;
+    }
+
+    terrainBusy = true;
+    const anchor = map.getCenter();
+    const anchorZoom = map.getZoom();
+    const anchorBearing = map.getBearing();
+    const r = currentResort();
+
+    if (want) {
+      ensureTerrainSources(dark);
+      if (map.getLayer("terrain-hillshade")) {
+        map.setLayoutProperty("terrain-hillshade", "visibility", "visible");
+      }
+      // Relax maxBounds while pitched so 48° 3D tilt at overview zoom never hits the bounds clamp wall
+      if (r) {
+        const [w, s, e, n] = r.bbox;
+        map.setMaxBounds([[w - 0.16, s - 0.14], [e + 0.16, n + 0.14]]);
       }
       map.setMaxPitch(65);
       map.touchPitch.enable();
-      // Never recreate terrain if it is already active (avoids MapLibre RTT reset flicker during rapid toggles)
-      if (!map.getTerrain()) {
-        try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 }); } catch { /* ignore */ }
-      }
 
-      if (animatePitch && map.getPitch() < 44) {
-        let done = false;
-        let timer = null;
+      // Defer setTerrain to a clean macrotask (never synchronously inside a DOM/render callback)
+      const startTimer = setTimeout(() => {
+        if (!mapReady) { terrainBusy = false; return; }
+        if (!map.getTerrain()) {
+          try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 }); } catch { /* ignore */ }
+        }
+        if (!animatePitch || map.getPitch() >= 44) {
+          finishTerrainStep(true);
+          return;
+        }
+        let tilted = false;
+        let waitTimer = null;
+        let safetyTimer = null;
         const hasElev = () => {
-          const e = map.queryTerrainElevation?.(anchor);
-          return typeof e === "number" && Number.isFinite(e) && e > 100;
+          const ev = map.queryTerrainElevation?.(anchor);
+          return typeof ev === "number" && Number.isFinite(ev) && ev > 100;
         };
         const onTiltEnd = () => {
-          if (gen === terrainGen) { terrainAnchor = null; terrainCleanup = null; }
+          clearTimeout(safetyTimer);
+          // Finish in a macrotask strictly outside MapLibre's moveend/_render stack
+          setTimeout(() => finishTerrainStep(true), 0);
         };
         const doTilt = () => {
-          if (done || gen !== terrainGen || !settings.terrain3d) return;
-          done = true;
-          clearTimeout(timer);
+          if (tilted) return;
+          tilted = true;
+          clearTimeout(waitTimer);
           map.off("sourcedata", onData);
+          if (!settings.terrain3d) {
+            // User already flipped back to 2D while waiting for DEM tile -> skip tilting and reconcile straight to 2D
+            finishTerrainStep(true);
+            return;
+          }
           map.once("moveend", onTiltEnd);
-          terrainCleanup = () => map.off("moveend", onTiltEnd);
-          map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 48, duration: 480 });
+          safetyTimer = setTimeout(onTiltEnd, 750);
+          terrainCleanup = () => {
+            clearTimeout(safetyTimer);
+            map.off("moveend", onTiltEnd);
+          };
+          map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 48, duration: 450 });
         };
         const onData = (e) => {
-          if (e.sourceId === "terrain-dem" && hasElev()) requestAnimationFrame(doTilt);
+          if (e.sourceId === "terrain-dem" && hasElev()) setTimeout(doTilt, 16);
         };
         terrainCleanup = () => {
-          done = true;
-          clearTimeout(timer);
+          tilted = true;
+          clearTimeout(waitTimer);
+          clearTimeout(safetyTimer);
           map.off("sourcedata", onData);
         };
         if (hasElev()) {
-          requestAnimationFrame(doTilt);
+          setTimeout(doTilt, 16);
         } else {
           map.on("sourcedata", onData);
-          timer = setTimeout(doTilt, 650);
+          waitTimer = setTimeout(doTilt, 600);
         }
-      } else {
-        terrainAnchor = null;
-      }
+      }, 0);
+      terrainCleanup = () => clearTimeout(startTimer);
     } else {
-      const finish2d = () => {
-        if (gen !== terrainGen || settings.terrain3d) return;
-        terrainCleanup = null;
-        try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
-        if (map.getLayer("terrain-hillshade")) map.removeLayer("terrain-hillshade");
-        map.touchPitch.disable();
-        map.setMaxPitch(0);
-        map.jumpTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0 });
-        terrainAnchor = null;
+      const teardown2d = () => {
+        // Strictly run setTerrain(null) in a macrotask outside MapLibre's moveend/_render call stack
+        // so painter.renderToTexture.destruct() can never crash an in-progress WebGL frame!
+        setTimeout(() => {
+          if (!mapReady) { terrainBusy = false; return; }
+          const curCenter = map.getCenter();
+          const curZoom = map.getZoom();
+          const curBearing = map.getBearing();
+          try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
+          if (map.getLayer("terrain-hillshade")) map.setLayoutProperty("terrain-hillshade", "visibility", "none");
+          map.touchPitch.disable();
+          map.setMaxPitch(0);
+          if (r) map.setMaxBounds(resortMaxBounds(r));
+          map.jumpTo({ center: curCenter, zoom: curZoom, bearing: curBearing, pitch: 0 });
+          finishTerrainStep(false);
+        }, 0);
       };
       if (map.getPitch() > 1) {
-        map.once("moveend", finish2d);
-        terrainCleanup = () => map.off("moveend", finish2d);
-        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0, duration: 320 });
+        let safetyTimer = null;
+        const onFlatEnd = () => {
+          clearTimeout(safetyTimer);
+          teardown2d();
+        };
+        map.once("moveend", onFlatEnd);
+        safetyTimer = setTimeout(onFlatEnd, 600);
+        terrainCleanup = () => {
+          clearTimeout(safetyTimer);
+          map.off("moveend", onFlatEnd);
+        };
+        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0, duration: 300 });
       } else {
-        finish2d();
+        teardown2d();
       }
     }
   }
@@ -1152,7 +1237,9 @@
 
   function resortMaxBounds(r) {
     const [w, s, e, n] = r.bbox;
-    return [[w - 0.07, s - 0.05], [e + 0.07, n + 0.05]];
+    const dx = settings.terrain3d ? 0.16 : 0.07;
+    const dy = settings.terrain3d ? 0.14 : 0.05;
+    return [[w - dx, s - dy], [e + dx, n + dy]];
   }
 
   function switchResort(id, { fly = true, silent = false, center = null } = {}) {
@@ -3875,17 +3962,17 @@
 
     map.on("dragstart", () => {
       userMovedMap = true;
-      terrainAnchor = null;
+      interruptTerrainByUser();
       cancelLongPress();
       if (state.follow) { state.follow = false; updateGpsButton(); }
     });
     // A manual two-finger rotate while in heading mode drops back to plain follow (Google Maps behaviour)
     map.on("rotatestart", (e) => {
-      if (e.originalEvent) userMovedMap = true;
+      if (e.originalEvent) { userMovedMap = true; interruptTerrainByUser(); }
       if (e.originalEvent && state.headingUp) { state.headingUp = false; updateGpsButton(); }
     });
     map.on("zoomstart", (e) => {
-      if (e.originalEvent) userMovedMap = true;
+      if (e.originalEvent) { userMovedMap = true; interruptTerrainByUser(); }
     });
     map.on("zoomend", updateZoomButtons);
     map.on("rotate", () => {
