@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.2.1";
+  const APP_VERSION = "3.2.2";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -664,7 +664,7 @@
       version: 8,
       glyphs,
       sources: {
-        topo: { type: "raster", tiles: ["https://a.tile.opentopomap.org/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 15 },
+        topo: { type: "raster", tiles: ["https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}"], tileSize: 256, maxzoom: 15 },
         runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(), steep: empty(),
         skied: empty(), routeRuns: empty(), routeLifts: empty(),
         track: empty(), target: empty(), accuracy: empty(), highlight: empty()
@@ -2635,8 +2635,9 @@
   const lng2x = (lng, z) => Math.floor(((lng + 180) / 360) * 2 ** z);
   const lat2y = (lat, z) => Math.floor(((1 - Math.log(Math.tan(toRad(lat)) + 1 / Math.cos(toRad(lat))) / Math.PI) / 2) * 2 ** z);
 
-  // One-tap offline pack: app shell + latest trail data + contour tiles for EVERY resort (z11–15).
+  // One-tap offline pack: app shell + latest trail data + USGS US Topo contour tiles for EVERY resort (z11–15).
   // The topo source has maxzoom 15, so MapLibre over-zooms the cached z15 tiles when you zoom in further.
+  const TILE_CACHE_NAME = "skimap-tiles-usgs";
   const TOPO_MIN_Z = 11, TOPO_MAX_Z = 15;
   function allTileUrls() {
     const set = new Set();
@@ -2644,7 +2645,9 @@
       const [w, s, e, n] = r.bbox;
       for (let z = TOPO_MIN_Z; z <= TOPO_MAX_Z; z++) {
         for (let x = lng2x(w, z); x <= lng2x(e, z); x++) {
-          for (let y = lat2y(n, z); y <= lat2y(s, z); y++) set.add(`https://a.tile.opentopomap.org/${z}/${x}/${y}.png`);
+          for (let y = lat2y(n, z); y <= lat2y(s, z); y++) {
+            set.add(`https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/${z}/${y}/${x}`);
+          }
         }
       }
     }
@@ -2656,29 +2659,44 @@
   async function fetchTileWithRetry(url, retries = 2) {
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (packCancelled) return null;
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
       try {
-        const resp = await fetch(url, { mode: "cors" });
+        const resp = await fetch(url, { mode: "cors", referrerPolicy: "no-referrer", signal: ctrl?.signal });
         if (resp.ok) return resp;
-      } catch { /* retry */ }
+      } catch { /* retry */ } finally {
+        if (timer) clearTimeout(timer);
+      }
       if (attempt < retries) await new Promise((res) => setTimeout(res, 250 * (attempt + 1)));
     }
     return null;
   }
 
   async function downloadOfflinePack() {
-    if (packRunning) return;
+    if (packRunning) {
+      packCancelled = true;
+      return;
+    }
     if (!navigator.onLine) { toast("需要联网（建议在酒店 Wi-Fi 下操作）"); return; }
+    if (!("caches" in window)) { toast("当前环境不支持离线缓存"); return; }
+
     packRunning = true;
     packCancelled = false;
-    const btns = [$("topo-cache-btn"), $("pack-start")];
-    btns.forEach((b) => b && (b.disabled = true));
+    const settingsBtn = $("topo-cache-btn");
+    const bannerBtn = $("pack-start");
+    if (bannerBtn) bannerBtn.disabled = true;
+    if (settingsBtn) settingsBtn.textContent = "⏹ 取消下载（点击可中断）";
     $("pack-cancel").classList.remove("hidden");
+
     const progress = (txt) => {
       $("topo-progress").textContent = txt;
       $("pack-text").textContent = txt;
-      $("offline-label").textContent = txt.match(/\d+%/)?.[0] || $("offline-label").textContent;
+      const pct = txt.match(/\d+%/)?.[0];
+      if (pct) $("offline-label").textContent = pct;
     };
     $("pack-banner").classList.remove("hidden");
+
+    let finalNote = "";
     try {
       // 1) app shell + latest trail data for all resorts (goes through the service worker into its caches)
       progress("正在更新雪道数据... 0%");
@@ -2688,45 +2706,74 @@
       await loadData({ cache: "no-store" });
       if (packCancelled) return;
 
-      // 2) contour tiles for every resort (with automatic backoff retry on transient errors)
-      const cache = await caches.open("skimap-tiles");
+      // 2) USGS Topo contour tiles for every resort (safe against SW concurrent cache.put on iOS standalone PWA)
+      const cache = await caches.open(TILE_CACHE_NAME);
+      const urls = allTileUrls();
       const todo = [];
-      for (const url of allTileUrls()) if (!(await cache.match(url))) todo.push(url);
+      for (const url of urls) if (!(await cache.match(url))) todo.push(url);
       const total = todo.length;
+      const already = urls.length - total;
       let done = 0, failed = 0;
-      const worker = async () => {
-        while (todo.length && !packCancelled) {
-          const url = todo.shift();
-          const resp = await fetchTileWithRetry(url, 2);
-          if (packCancelled) break;
-          if (resp) await cache.put(url, resp); else failed++;
-          done++;
-          progress(`下载离线地图 ${Math.round((done / Math.max(total, 1)) * 100)}% · ${done}/${total}${failed ? ` · 失败 ${failed}` : ""}`);
-          await new Promise((res) => setTimeout(res, 45));
-        }
-      };
-      await Promise.all([worker(), worker(), worker()]);
 
-      const names = state.resorts.map((r) => r.name).join(" + ");
-      if (packCancelled) {
-        progress(`已取消下载（已保存 ${done - failed} 张瓦片，下次会接着下）`);
-        toast("已取消下载，已缓存的瓦片已保留");
-      } else if (failed) {
-        progress(`⚠️ 完成，但有 ${failed} 张瓦片失败，再点一次会只补下载缺的部分`);
-      } else {
+      if (total === 0) {
         settings.packAt = Date.now();
-        progress(`✅ ${names} 全部离线地图已就绪`);
-        toast(`✅ ${names} 全部离线可用，可以开飞行模式测试了`, 4000);
-        setTimeout(() => $("pack-banner").classList.add("hidden"), 3500);
+        finalNote = `✅ 全部 ${urls.length} 张地形图已就绪，无需重复下载`;
+        progress(finalNote);
+        toast(finalNote, 3200);
+      } else {
+        progress(`下载地形图 0% · 0/${total}`);
+        const worker = async () => {
+          while (todo.length && !packCancelled) {
+            const url = todo.shift();
+            const resp = await fetchTileWithRetry(url, 2);
+            if (packCancelled) break;
+            if (resp) {
+              // Avoid double-writing if the service worker already cached this tile during fetch
+              try {
+                if (!(await cache.match(url))) await cache.put(url, resp);
+              } catch {
+                // Ignore harmless race if SW wrote simultaneously; verify tile is cached
+                if (!(await cache.match(url))) failed++;
+              }
+            } else {
+              failed++;
+            }
+            done++;
+            progress(`下载地形图 ${Math.round((done / total) * 100)}% · ${done}/${total}${failed ? ` · 失败 ${failed}` : ""}`);
+          }
+        };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+
+        const names = state.resorts.map((r) => r.name).join(" + ");
+        if (packCancelled) {
+          finalNote = `已暂停下载（已缓存 ${already + done - failed}/${urls.length} 张，下次会接着下）`;
+          progress(finalNote);
+          toast("已暂停下载，已缓存的瓦片已保留");
+        } else if (failed) {
+          finalNote = `⚠️ 已下载 ${already + done - failed}/${urls.length} 张，${failed} 张失败，再点一次只补下载缺的部分`;
+          progress(finalNote);
+          toast(finalNote, 4000);
+        } else {
+          settings.packAt = Date.now();
+          finalNote = `✅ ${names} 全部离线地形图已就绪 (${urls.length} 张)`;
+          progress(finalNote);
+          toast(`✅ ${names} 全部离线可用，可以开飞行模式测试了`, 4000);
+          setTimeout(() => $("pack-banner").classList.add("hidden"), 3500);
+        }
       }
       if (!packCancelled && !settings.topo) settings.topo = true;
       saveSettings();
       applyTopo();
+    } catch (err) {
+      finalNote = `❌ 下载出错：${err?.message || "网络或存储受限，请稍后重试"}`;
+      progress(finalNote);
+      toast(finalNote, 4500);
     } finally {
       packRunning = false;
       $("pack-cancel").classList.add("hidden");
-      btns.forEach((b) => b && (b.disabled = false));
-      updatePackInfo();
+      if (bannerBtn) bannerBtn.disabled = false;
+      if (settingsBtn) settingsBtn.textContent = "⬇️ 一键下载全部离线地图（Vail + Beaver Creek）";
+      if (!finalNote) updatePackInfo();
       updateCacheStats();
     }
   }

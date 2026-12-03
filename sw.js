@@ -3,10 +3,10 @@
  * - Ski data (data/*.json): stale-while-revalidate, network-first when the page asks with cache:"no-store"
  * - Topo tiles: cache-first, persisted across versions
  */
-const VERSION = "3.2.1";
+const VERSION = "3.2.2";
 const SHELL_CACHE = `skimap-shell-${VERSION}`;
 const DATA_CACHE = "skimap-data";
-const TILE_CACHE = "skimap-tiles";
+const TILE_CACHE = "skimap-tiles-usgs";
 const RESORTS = ["vail", "beavercreek"];
 
 const SHELL = [
@@ -65,15 +65,17 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  // Topo raster tiles: cache-first
-  if (url.hostname.endsWith("opentopomap.org")) {
+  // Topo raster tiles (USGS National Map): cache-first, safe await cache.put for iOS WebKit
+  if (url.hostname.endsWith("nationalmap.gov")) {
     event.respondWith((async () => {
       const cache = await caches.open(TILE_CACHE);
       const hit = await cache.match(req.url);
       if (hit) return hit;
       try {
         const resp = await fetch(req);
-        if (resp.ok) cache.put(req.url, resp.clone());
+        if (resp.ok) {
+          try { await cache.put(req.url, resp.clone()); } catch { /* ignore concurrent put */ }
+        }
         return resp;
       } catch {
         return new Response("", { status: 504 });
