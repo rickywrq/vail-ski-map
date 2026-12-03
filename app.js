@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.2.0";
+  const APP_VERSION = "3.2.1";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2406,9 +2406,77 @@
     const gb = $("mode-glove-btn");
     if (cb) { cb.classList.toggle("on", !!settings.cleanMode); cb.setAttribute("aria-pressed", String(!!settings.cleanMode)); }
     if (gb) { gb.classList.toggle("on", !!settings.gloveMode); gb.setAttribute("aria-pressed", String(!!settings.gloveMode)); }
+    syncFullscreenUI();
     updateCleanWhere();
     requestAnimationFrame(() => applyMapPadding(true));
   }
+
+  function isStandalonePwa() {
+    return Boolean(window.navigator.standalone || window.matchMedia("(display-mode: standalone)").matches);
+  }
+  function getFullscreenEl() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+  function canRequestFullscreen() {
+    const el = document.documentElement;
+    return Boolean(
+      (document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+      (el.requestFullscreen || el.webkitRequestFullscreen)
+    );
+  }
+  function syncFullscreenUI() {
+    const btn = $("mode-full-btn");
+    if (!btn) return;
+    const standalone = isStandalonePwa();
+    const active = Boolean(getFullscreenEl()) || standalone;
+    btn.classList.toggle("on", active);
+    btn.setAttribute("aria-pressed", String(active));
+    if (standalone) {
+      $("mode-full-title").textContent = "已全屏";
+      $("mode-full-sub").textContent = "主屏幕全屏中";
+    } else if (getFullscreenEl()) {
+      $("mode-full-title").textContent = "退出全屏";
+      $("mode-full-sub").textContent = "点击还原窗口";
+    } else if (!canRequestFullscreen()) {
+      $("mode-full-title").textContent = "全屏模式";
+      $("mode-full-sub").textContent = "点看主屏引导";
+    } else {
+      $("mode-full-title").textContent = "全屏模式";
+      $("mode-full-sub").textContent = "铺满整块屏幕";
+    }
+  }
+
+  $("mode-full-btn").addEventListener("click", async () => {
+    if (isStandalonePwa()) {
+      toast("✅ 当前已从主屏幕全屏打开（搭配「清爽模式」可获得最大视野）", 3200);
+      return;
+    }
+    if (!canRequestFullscreen()) {
+      $("info-dialog").close();
+      $("install-banner").classList.remove("hidden");
+      toast("iPhone Safari 不支持网页全屏：点底部「分享 → 添加到主屏幕」再打开即真全屏", 4500);
+      return;
+    }
+    try {
+      if (getFullscreenEl()) {
+        await (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen());
+      } else {
+        const el = document.documentElement;
+        await (el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen());
+        $("info-dialog").close();
+      }
+    } catch {
+      toast("当前浏览器限制全屏，建议添加到主屏幕打开", 3200);
+    } finally {
+      syncFullscreenUI();
+    }
+  });
+  ["fullscreenchange", "webkitfullscreenchange"].forEach((ev) => {
+    document.addEventListener(ev, () => {
+      syncFullscreenUI();
+      requestAnimationFrame(() => applyMapPadding(false));
+    });
+  });
 
   $("mode-clean-btn").addEventListener("click", () => {
     settings.cleanMode = !settings.cleanMode;
