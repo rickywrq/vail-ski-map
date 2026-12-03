@@ -37,13 +37,23 @@
     <ul id="search-results" class="search-results hidden" role="listbox" aria-label="搜索结果"></ul>
 
     <div class="chip-row" id="chip-row" aria-label="雪道筛选与区域跳转">
-      <button class="chip active" data-filter="all" type="button">全部</button>
-      <button class="chip" data-filter="green" type="button"><span class="sym-green">●</span> 绿</button>
-      <button class="chip" data-filter="blue" type="button"><span class="sym-blue">■</span> 蓝</button>
-      <button class="chip" data-filter="black" type="button"><span class="sym-black">◆</span> 黑</button>
-      <button class="chip" data-filter="double-black" type="button"><span class="sym-dblack">◆◆</span> 双黑</button>
+      <button id="filter-btn" class="chip filter-chip" type="button" aria-expanded="false" aria-controls="filter-menu">
+        <span id="filter-btn-label">难度</span><span class="caret" aria-hidden="true">▾</span>
+      </button>
       <span class="chip-sep" aria-hidden="true"></span>
       <span id="zone-chips" class="zone-chips"></span>
+    </div>
+
+    <div id="filter-menu" class="filter-menu hidden" role="group" aria-label="勾选要显示的雪道难度">
+      <div class="filter-presets">
+        <button type="button" class="fpreset" data-fpreset="all">全选</button>
+        <button type="button" class="fpreset" data-fpreset="gb">绿+蓝</button>
+        <button type="button" class="fpreset" data-fpreset="bd">黑+双黑</button>
+      </div>
+      <label class="filter-opt"><input type="checkbox" value="green" checked /><span class="sym-green">●</span><span>绿道 Easy</span></label>
+      <label class="filter-opt"><input type="checkbox" value="blue" checked /><span class="sym-blue">■</span><span>蓝道 Blue</span></label>
+      <label class="filter-opt"><input type="checkbox" value="black" checked /><span class="sym-black">◆</span><span>黑道 Black</span></label>
+      <label class="filter-opt"><input type="checkbox" value="double-black" checked /><span class="sym-dblack">◆◆</span><span>双黑 Expert</span></label>
     </div>
 
     <div id="update-banner" class="banner hidden" role="status">
@@ -109,11 +119,14 @@
   <!-- ============ Bottom Dock ============ -->
   <section class="bottom-dock">
     <div class="dock-top-row">
-      <button id="slope-legend" class="slope-legend hidden" type="button" aria-label="当前坡度颜色区间，点击修改">
-        <span class="sw sw-y"></span><span id="leg-t1">18°</span>
-        <span class="sw sw-o"></span><span id="leg-t2">24°</span>
-        <span class="sw sw-r"></span><span id="leg-t3">30°</span>
-      </button>
+      <div class="dock-left-stack">
+        <div id="scale-slot" class="scale-slot"></div>
+        <button id="slope-legend" class="slope-legend hidden" type="button" aria-label="当前坡度颜色区间，点击修改">
+          <span class="sw sw-y"></span><span id="leg-t1">18°</span>
+          <span class="sw sw-o"></span><span id="leg-t2">24°</span>
+          <span class="sw sw-r"></span><span id="leg-t3">30°</span>
+        </button>
+      </div>
       <div class="locate-controls" aria-label="定位与指南针">
         <button id="reset-north-btn" class="fab hidden" type="button" aria-label="指南针：点击恢复正北朝上">
           <svg class="north-needle" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,2.5 15.5,12 8.5,12" fill="#dc2626"/><polygon points="12,21.5 15.5,12 8.5,12" fill="#94a3b8"/></svg>

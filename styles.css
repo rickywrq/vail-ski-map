@@ -141,6 +141,34 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 }
 .chip.active { background: var(--brand); color: #fff; border-color: var(--brand); }
 .chip.zone { color: var(--accent); }
+.chip.filter-chip { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }
+.chip.filter-chip .caret { font-size: 10px; opacity: 0.8; }
+.chip.filter-chip.filtered { background: var(--brand); color: #fff; border-color: var(--brand); }
+.chip.filter-chip.filtered .sym-green { color: #4ade80; }
+.chip.filter-chip.filtered .sym-blue { color: #93c5fd; }
+.chip.filter-chip.filtered .sym-black { color: #f8fafc; }
+.chip.filter-chip.filtered .sym-dblack { color: #fca5a5; }
+
+/* Multi-select difficulty dropdown popover */
+.filter-menu {
+  align-self: flex-start;
+  width: min(230px, 72vw);
+  background: var(--surface-strong); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 8px; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.filter-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 4px; }
+.fpreset {
+  border: 1px solid var(--border); background: var(--surface-2); border-radius: 8px;
+  padding: 5px 4px; font-size: 11.5px; font-weight: 700; cursor: pointer; text-align: center;
+}
+.fpreset.active { background: var(--brand); color: #fff; border-color: var(--brand); }
+.filter-opt {
+  display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 9px;
+  font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.filter-opt:active, .filter-opt:hover { background: var(--surface-2); }
+.filter-opt input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
 .chip.toggle.on { background: #f59e0b; color: #1f2937; border-color: #f59e0b; }
 .chip-sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
 .sym-green { color: var(--green); } .sym-blue { color: var(--blue); }
@@ -209,16 +237,22 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 }
 .bottom-dock > * { pointer-events: auto; }
 
-/* Top row inside bottom dock: slope legend on left, locate + compass on right */
+/* Top row inside bottom dock: scale + slope legend stacked on left, locate + compass on right */
 .bottom-dock > .dock-top-row {
   pointer-events: none;
   display: flex; align-items: flex-end; justify-content: space-between; gap: 8px;
 }
+.dock-left-stack {
+  pointer-events: none;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+}
+.scale-slot { pointer-events: none; }
+.scale-slot .maplibregl-ctrl-scale { margin: 0 !important; display: block; }
 .locate-controls {
   pointer-events: none; margin-left: auto;
   display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
 }
-.locate-controls .fab, .dock-top-row .slope-legend { pointer-events: auto; }
+.locate-controls .fab, .dock-left-stack .slope-legend { pointer-events: auto; }
 .fab.locate { width: 54px; height: 54px; border-radius: 50%; font-size: 9.5px; }
 .fab.locate svg { width: 22px; height: 22px; }
 #reset-north-btn { border-radius: 50%; }
@@ -486,5 +520,4 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
   background: var(--surface) !important; border-color: var(--muted) !important; color: var(--text) !important;
   font-weight: 600; border-radius: 4px;
 }
-.maplibregl-ctrl-bottom-left { bottom: calc(var(--safe-bottom) + 112px) !important; left: 4px; }
 .maplibregl-ctrl-attrib { display: none !important; }

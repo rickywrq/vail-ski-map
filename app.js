@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.0.0";
+  const APP_VERSION = "3.1.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -29,10 +29,13 @@
     }
   };
 
+  const ALL_DIFFS = ["green", "blue", "black", "double-black"];
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2 },
+    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS] },
     store.get("settings", {})
   );
+  if (!Array.isArray(settings.diffFilter)) settings.diffFilter = [...ALL_DIFFS];
+  settings.diffFilter = ALL_DIFFS.filter((k) => settings.diffFilter.includes(k));
   function normalizeSlopeRange(raw) {
     const arr = Array.isArray(raw) && raw.length === 3 ? raw.map((v) => Math.round(Number(v))) : [18, 24, 30];
     const t1 = Math.max(6, Math.min(38, Number.isFinite(arr[0]) ? arr[0] : 18));
@@ -547,13 +550,16 @@
     }));
   }
 
-  function diffFilterExpr(key) {
-    return {
-      green: ["in", ["get", "difficulty"], ["literal", ["novice", "easy"]]],
-      blue: ["==", ["get", "difficulty"], "intermediate"],
-      black: ["==", ["get", "difficulty"], "advanced"],
-      "double-black": ["==", ["get", "difficulty"], "expert"]
-    }[key];
+  function diffFilterExpr(selected = settings.diffFilter) {
+    const arr = Array.isArray(selected) ? selected : ALL_DIFFS;
+    if (arr.length === ALL_DIFFS.length) return null;
+    if (arr.length === 0) return ["==", ["get", "difficulty"], "__none__"];
+    const allowed = [];
+    if (arr.includes("green")) allowed.push("novice", "easy");
+    if (arr.includes("blue")) allowed.push("intermediate");
+    if (arr.includes("black")) allowed.push("advanced");
+    if (arr.includes("double-black")) allowed.push("expert");
+    return ["in", ["get", "difficulty"], ["literal", allowed]];
   }
 
   function applySlopeStyle() {
@@ -561,7 +567,7 @@
     const [t1, t2, t3] = normalizeSlopeRange(settings.slopeRange);
     const t = resolvedTheme();
     const p = PAL[t];
-    const d = diffFilterExpr(state.filter);
+    const d = diffFilterExpr();
     const line = ["==", ["geometry-type"], "LineString"];
     const lf = d ? ["all", line, d] : line;
 
@@ -968,7 +974,7 @@
     for (const k of state.skiedToday) {
       const segs = state.runsByKey.get(k);
       if (segs) {
-        for (const f of segs) feats.push({ type: "Feature", properties: {}, geometry: f.geometry });
+        for (const f of segs) feats.push({ type: "Feature", properties: { difficulty: f.properties.difficulty || "unknown" }, geometry: f.geometry });
       }
     }
     map.getSource("skied").setData({ type: "FeatureCollection", features: feats });
@@ -1189,26 +1195,85 @@
     }
   });
 
-  // ---------------------------------------------------------------- filter
-  function applyFilter(key) {
-    state.filter = key;
+  // ---------------------------------------------------------------- multi-select difficulty filter
+  function syncFilterUI() {
+    const sel = settings.diffFilter;
+    const allOn = sel.length === ALL_DIFFS.length;
+    const btn = $("filter-btn");
+    btn.classList.toggle("filtered", !allOn);
+    const syms = {
+      green: '<span class="sym-green">●</span>',
+      blue: '<span class="sym-blue">■</span>',
+      black: '<span class="sym-black">◆</span>',
+      "double-black": '<span class="sym-dblack">◆◆</span>'
+    };
+    $("filter-btn-label").innerHTML = allOn
+      ? "难度"
+      : sel.length === 0
+        ? "已隐藏"
+        : sel.map((k) => syms[k]).join(" ");
+
+    document.querySelectorAll('#filter-menu input[type="checkbox"]').forEach((cb) => {
+      cb.checked = sel.includes(cb.value);
+    });
+    const key = sel.join(",");
+    document.querySelectorAll(".fpreset[data-fpreset]").forEach((b) => {
+      const target = b.dataset.fpreset === "all" ? ALL_DIFFS.join(",") : b.dataset.fpreset === "gb" ? "green,blue" : "black,double-black";
+      b.classList.toggle("active", key === target);
+    });
+  }
+
+  function closeFilterMenu() {
+    $("filter-menu").classList.add("hidden");
+    $("filter-btn").setAttribute("aria-expanded", "false");
+  }
+
+  function applyFilter(nextList) {
+    if (Array.isArray(nextList)) {
+      settings.diffFilter = ALL_DIFFS.filter((k) => nextList.includes(k));
+      saveSettings();
+    }
+    syncFilterUI();
+    if (!mapReady) return;
     const line = ["==", ["geometry-type"], "LineString"];
     const poly = ["==", ["geometry-type"], "Polygon"];
-    const d = diffFilterExpr(key);
+    const d = diffFilterExpr();
     const lf = d ? ["all", line, d] : line;
     map.setFilter("runs-casing", lf);
     map.setFilter("runs-line", lf);
     map.setFilter("runs-area", d ? ["all", poly, d] : poly);
     map.setFilter("runs-labels", ["all", lf, ["!=", ["get", "name"], ""]]);
-    map.setFilter("runs-expert-dash", ["all", line, ["==", ["get", "difficulty"], key === "all" || key === "double-black" ? "expert" : "__none__"]]);
+    const showExpert = settings.diffFilter.includes("double-black");
+    map.setFilter("runs-expert-dash", ["all", line, ["==", ["get", "difficulty"], showExpert ? "expert" : "__none__"]]);
     map.setFilter("run-arrows", lf);
+    if (map.getLayer("skied-glow")) map.setFilter("skied-glow", d || null);
     applySlopeStyle();
   }
-  document.querySelectorAll(".chip[data-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".chip[data-filter]").forEach((b) => b.classList.toggle("active", b === btn));
-      applyFilter(btn.dataset.filter);
+
+  $("filter-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = $("filter-menu");
+    const open = menu.classList.toggle("hidden") === false;
+    $("filter-btn").setAttribute("aria-expanded", String(open));
+    if (open) $("search-results").classList.add("hidden");
+  });
+  document.querySelectorAll('#filter-menu input[type="checkbox"]').forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const checked = [...document.querySelectorAll('#filter-menu input[type="checkbox"]:checked')].map((i) => i.value);
+      applyFilter(checked);
     });
+  });
+  document.querySelectorAll(".fpreset[data-fpreset]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const p = b.dataset.fpreset;
+      applyFilter(p === "all" ? ALL_DIFFS : p === "gb" ? ["green", "blue"] : ["black", "double-black"]);
+    });
+  });
+  document.addEventListener("click", (e) => {
+    const menu = $("filter-menu");
+    if (!menu.classList.contains("hidden") && !menu.contains(e.target) && !e.target.closest("#filter-btn")) {
+      closeFilterMenu();
+    }
   });
 
   // ---------------------------------------------------------------- search
@@ -2329,9 +2394,7 @@
   document.querySelectorAll('#units-seg input').forEach((i) => i.addEventListener("change", () => {
     settings.units = i.value;
     saveSettings();
-    map.removeControl(scaleControl);
-    scaleControl = new maplibregl.ScaleControl({ maxWidth: 100, unit: imperial() ? "imperial" : "metric" });
-    map.addControl(scaleControl, "bottom-left");
+    mountScaleControl();
     updatePoiLabelField();
     refreshUnitsUI();
   }));
@@ -2676,6 +2739,18 @@
   // ---------------------------------------------------------------- map setup
   let scaleControl = null;
 
+  function mountScaleControl() {
+    if (!map) return;
+    if (scaleControl) map.removeControl(scaleControl);
+    scaleControl = new maplibregl.ScaleControl({ maxWidth: 100, unit: imperial() ? "imperial" : "metric" });
+    map.addControl(scaleControl, "bottom-left");
+    const slot = $("scale-slot");
+    if (slot && scaleControl._container) {
+      slot.innerHTML = "";
+      slot.appendChild(scaleControl._container);
+    }
+  }
+
   function setupMap() {
     const r = currentResort();
     map = new maplibregl.Map({
@@ -2694,8 +2769,7 @@
     });
     map.touchZoomRotate.enableRotation();
     map.touchPitch.disable(); // flat 2D only, never tilt into 3D
-    scaleControl = new maplibregl.ScaleControl({ maxWidth: 100, unit: imperial() ? "imperial" : "metric" });
-    map.addControl(scaleControl, "bottom-left");
+    mountScaleControl();
 
     map.on("dragstart", () => {
       cancelLongPress();
@@ -2716,6 +2790,7 @@
     map.on("click", (e) => {
       if (state.suppressClick) { state.suppressClick = false; return; }
       $("search-results").classList.add("hidden");
+      closeFilterMenu();
       const box = [[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]];
       const order = ["pins-icon", "pois-icon", "pois-dot", "lift-base-icon", "lift-base-dot", "lifts-line", "runs-line", "runs-area"];
       const layers = order.filter((id) => map.getLayer(id) && (map.getLayoutProperty(id, "visibility") || "visible") === "visible");
@@ -2762,6 +2837,7 @@
         if (/^(tri-|poi-|pin-)/.test(String(e.id))) addMapImages();
       });
       applyTheme();
+      applyFilter();
       applyOverlayToggles();
       applyTopo();
       applyPoiVisibility();
@@ -2802,6 +2878,7 @@
     checkLastLiftReminder();
     setInterval(() => { updateSun(); checkLastLiftReminder(); }, 60000);
     syncSettingsUI();
+    syncFilterUI();
     updateTrackUI();
     updateGpsButton();
     maybeShowInstallHint();
