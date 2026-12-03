@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.4.9";
+  const APP_VERSION = "3.4.10";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -706,13 +706,8 @@
     applySlopeStyle();
   }
 
-  $("slope-legend").addEventListener("click", async () => {
-    syncSettingsUI();
-    updateResortStats();
-    updateSun();
-    updatePackInfo();
-    await updateCacheStats();
-    $("info-dialog").showModal();
+  $("slope-legend").addEventListener("click", () => {
+    openSettingsDialog();
     $("slope-config").scrollIntoView({ behavior: "smooth", block: "center" });
   });
 
@@ -3377,6 +3372,14 @@
     if (state.selected?.kind === "run") showFeature(state.selected.f, "run");
   }
 
+  function syncModeCardsUI() {
+    const cb = $("mode-clean-btn");
+    const gb = $("mode-glove-btn");
+    if (cb) { cb.classList.toggle("on", !!settings.cleanMode); cb.setAttribute("aria-pressed", String(!!settings.cleanMode)); }
+    if (gb) { gb.classList.toggle("on", !!settings.gloveMode); gb.setAttribute("aria-pressed", String(!!settings.gloveMode)); }
+    syncFullscreenUI();
+  }
+
   function applyModes() {
     document.documentElement.dataset.clean = settings.cleanMode ? "on" : "off";
     document.documentElement.dataset.glove = settings.gloveMode ? "on" : "off";
@@ -3385,11 +3388,7 @@
       closeFilterMenu();
       $("search-results").classList.add("hidden");
     }
-    const cb = $("mode-clean-btn");
-    const gb = $("mode-glove-btn");
-    if (cb) { cb.classList.toggle("on", !!settings.cleanMode); cb.setAttribute("aria-pressed", String(!!settings.cleanMode)); }
-    if (gb) { gb.classList.toggle("on", !!settings.gloveMode); gb.setAttribute("aria-pressed", String(!!settings.gloveMode)); }
-    syncFullscreenUI();
+    syncModeCardsUI();
     updateCleanWhere();
     requestAnimationFrame(() => {
       syncHudOffset();
@@ -3487,7 +3486,7 @@
   });
 
   function syncSettingsUI() {
-    applyModes();
+    syncModeCardsUI();
     document.querySelectorAll('#theme-seg input').forEach((i) => (i.checked = i.value === settings.theme));
     document.querySelectorAll('#units-seg input').forEach((i) => (i.checked = i.value === settings.units));
     document.querySelectorAll('#basemap-seg input').forEach((i) => (i.checked = i.value === settings.basemap));
@@ -3593,14 +3592,17 @@
     if ($("nearby-dialog").open && state.nearbyTab === "weather") renderWeatherData(currentResort(), store.get(`weather:${state.resortId}`, null));
   }
 
-  $("offline-btn").addEventListener("click", async () => {
+  function openSettingsDialog() {
     syncSettingsUI();
     updateResortStats();
     updateSun();
     updatePackInfo();
-    await updateCacheStats();
     $("info-dialog").showModal();
-  });
+    // Refresh cache counts asynchronously in background so tapping Gear opens in 0 ms even with 2,000+ cached tiles
+    updateCacheStats();
+  }
+
+  $("offline-btn").addEventListener("click", openSettingsDialog);
 
   // generic dialog close + light dismiss
   document.querySelectorAll("dialog").forEach((dlg) => {
@@ -3901,41 +3903,52 @@
   }
 
   // ---------------------------------------------------------------- service worker
+  let cacheStatsPending = null;
   async function updateCacheStats() {
     if (!("caches" in window)) return;
-    try {
-      let shell = 0, totalTiles = 0, activeTiles = 0;
-      const bmId = activeDownloadBasemapId();
-      const bm = BASEMAPS[bmId];
-      for (const name of await caches.keys()) {
-        const n = (await (await caches.open(name)).keys()).length;
-        if (name.includes("tiles")) {
-          totalTiles += n;
-          if (name === bm.cache) activeTiles = n;
-        } else {
-          shell += n;
+    if (cacheStatsPending) return cacheStatsPending;
+    cacheStatsPending = (async () => {
+      try {
+        let shell = 0, totalTiles = 0, activeTiles = 0;
+        const bmId = activeDownloadBasemapId();
+        const bm = BASEMAPS[bmId];
+        const names = await caches.keys();
+        const counts = await Promise.all(names.map(async (name) => {
+          const c = await caches.open(name);
+          return [name, (await c.keys()).length];
+        }));
+        for (const [name, n] of counts) {
+          if (name.includes("tiles")) {
+            totalTiles += n;
+            if (name === bm.cache) activeTiles = n;
+          } else {
+            shell += n;
+          }
         }
+        $("stat-cache").textContent = shell + totalTiles;
+        const offline = !navigator.onLine;
+        const pill = $("offline-status");
+        const need = allTileUrls(bmId, activeMaxZoom()).length;
+        const tileNote = activeTiles >= need && need > 0
+          ? `${bm.label} ✅ (${activeTiles}/${need} 张)`
+          : activeTiles > 0
+            ? `${bm.label} 已缓存 ${activeTiles}/${need} 张`
+            : `${bm.label} 未下载（可点下方一键下载）`;
+        if (shell >= 15) {
+          pill.classList.toggle("ready", !offline);
+          pill.classList.toggle("offline", offline);
+          $("offline-label").textContent = offline ? "离线运行" : "离线就绪";
+          $("dialog-sw-status").textContent = offline
+            ? `📴 离线运行中 · 矢量雪道/App ✅ (${shell} 文件) · ${tileNote}`
+            : `✅ 矢量雪道/App 已离线 (${shell} 文件) · ${tileNote}`;
+        } else {
+          $("offline-label").textContent = "缓存中";
+        }
+      } catch { /* ignore */ } finally {
+        cacheStatsPending = null;
       }
-      $("stat-cache").textContent = shell + totalTiles;
-      const offline = !navigator.onLine;
-      const pill = $("offline-status");
-      const need = allTileUrls(bmId, activeMaxZoom()).length;
-      const tileNote = activeTiles >= need && need > 0
-        ? `${bm.label} ✅ (${activeTiles}/${need} 张)`
-        : activeTiles > 0
-          ? `${bm.label} 已缓存 ${activeTiles}/${need} 张`
-          : `${bm.label} 未下载（可点下方一键下载）`;
-      if (shell >= 15) {
-        pill.classList.toggle("ready", !offline);
-        pill.classList.toggle("offline", offline);
-        $("offline-label").textContent = offline ? "离线运行" : "离线就绪";
-        $("dialog-sw-status").textContent = offline
-          ? `📴 离线运行中 · 矢量雪道/App ✅ (${shell} 文件) · ${tileNote}`
-          : `✅ 矢量雪道/App 已离线 (${shell} 文件) · ${tileNote}`;
-      } else {
-        $("offline-label").textContent = "缓存中";
-      }
-    } catch { /* ignore */ }
+    })();
+    return cacheStatsPending;
   }
 
   async function registerSW() {
