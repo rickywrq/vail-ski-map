@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "4.0.0";
+  const APP_VERSION = "4.0.1";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2424,12 +2424,18 @@
     if (!force && lastWherePos && haversine(lastWherePos.lng, lastWherePos.lat, p.lng, p.lat) < 3) return;
     lastWherePos = { lng: p.lng, lat: p.lat };
     const hit = locateOnMountain(p.lng, p.lat);
-    let text;
+    let text, textEn;
     if (hit && hit.kind === "lift") {
-      text = `🚡 ${hit.f.properties.name || "缆车"}`;
+      const lname = hit.f.properties.name || "";
+      text = `🚡 ${lname || "缆车"}`;
+      textEn = `Lift: ${lname || "Ski Lift"}`;
     } else if (hit) {
       const d = DIFF[hit.f.properties.difficulty] || DIFF.unknown;
-      text = `⛷ ${hit.f.properties.name || "未命名雪道"} ${d.sym}${hit.f.properties.max_deg != null ? ` · 最陡 ${Math.round(hit.f.properties.max_deg)}°` : ""}`;
+      const rname = hit.f.properties.name || "";
+      const diffEnMap = { novice: "Green", easy: "Green", intermediate: "Blue", advanced: "Black", expert: "Double Black" };
+      const diffEn = diffEnMap[hit.f.properties.difficulty] || "";
+      text = `⛷ ${rname || "未命名雪道"} ${d.sym}${hit.f.properties.max_deg != null ? ` · 最陡 ${Math.round(hit.f.properties.max_deg)}°` : ""}`;
+      textEn = `Run: ${rname || "Unnamed trail"}${diffEn ? ` (${diffEn})` : ""}`;
       // Auto-record named run as skied today after 2 consecutive hits or while skiing > 1.5 m/s
       const rk = runKey(hit.f);
       if (rk) {
@@ -2440,8 +2446,12 @@
       state.lastRunCandidate = null;
       const lb = nearestLiftBase(p.lng, p.lat);
       text = lb && lb.d < 5000 ? `最近缆车：${lb.f.properties.label} · ${fmtDist(lb.d)}` : "📍 不在雪道上";
+      textEn = lb && lb.d < 5000
+        ? `Near lift: ${lb.f.properties.label} (${Math.round(lb.d * FT).toLocaleString()} ft / ${Math.round(lb.d)} m)`
+        : "Off-trail / outside ski area";
     }
     state.whereText = text;
+    state.whereEn = textEn;
     $("where-text").textContent = text;
     updateCleanWhere();
   }
@@ -3388,41 +3398,61 @@
   });
   window.addEventListener("pagehide", () => persistTrack(true));
 
-  // ---------------------------------------------------------------- SOS
+  // ---------------------------------------------------------------- SOS (Bilingual CN/EN for Ski Patrol & 911)
   function fillSos() {
     const p = state.pos;
     const r = (p && resortAt(p.lng, p.lat)) || currentResort();
     if (r && r.patrolPhone) {
       const digits = r.patrolPhone.replace(/\D/g, "");
       $("sos-patrol").href = `tel:${digits}`;
-      $("sos-patrol").textContent = `⛑ ${r.patrolLabel} (${r.patrolPhone})`;
+      $("sos-patrol").textContent = `⛑ 呼叫 / Call ${r.patrolLabel} (${r.patrolPhone})`;
       const redBox = r.id === "vail" ? "1111" : "6911";
-      $("sos-note").innerHTML = `向 <strong>${esc(r.patrolLabel)}</strong> 或 911 报告上面的<strong>雪道名 + 坐标</strong>（雪场红色急救电话亭也可直拨 <code>${redBox}</code>）。无信号时 911 仍可能漫游接通，iPhone 14+ 支持卫星求救。`;
+      $("sos-note").innerHTML =
+        `<p>向 <strong>${esc(r.patrolLabel)}</strong> 或 911 报告上面的<strong>雪道名 + 坐标</strong>（雪场红色急救电话亭直拨 <code>${redBox}</code>）。无信号时 911 仍可能漫游接通，iPhone 14+ 支持卫星求救。</p>` +
+        `<p class="sos-note-en">Report the <strong>trail name &amp; GPS coordinates</strong> above to <strong>${esc(r.patrolLabel)}</strong> or 911 (red resort emergency phones: dial <code>${redBox}</code>). 911 may roam without signal; iPhone 14+ supports Emergency SOS via satellite.</p>`;
     }
     if (!p) {
-      $("sos-coords").textContent = "正在定位...";
+      $("sos-coords").textContent = "正在定位 / Locating...";
       ["sos-dms", "sos-alt", "sos-near", "sos-acc"].forEach((id) => ($(id).textContent = "--"));
       return;
     }
     $("sos-coords").textContent = `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;
     $("sos-dms").textContent = `${toDMS(p.lat, "N", "S")} ${toDMS(p.lng, "E", "W")}`;
     $("sos-alt").textContent = p.alt != null ? `${Math.round(p.alt * FT).toLocaleString()} ft / ${Math.round(p.alt)} m` : "--";
-    $("sos-near").textContent = `${r ? r.name + " · " : ""}${state.whereText || "--"}`;
-    $("sos-acc").textContent = `±${Math.round(p.acc)} m · ${new Date(p.t).toLocaleTimeString("zh-CN")}`;
+    const locParts = [r ? r.name : "", state.whereEn || state.whereText || "--"].filter(Boolean);
+    const cnExtra = state.whereText && state.whereEn && state.whereText !== state.whereEn ? ` (${state.whereText})` : "";
+    $("sos-near").textContent = `${locParts.join(" · ")}${cnExtra}`;
+    const mtTime = new Date(p.t).toLocaleTimeString("en-US", { timeZone: "America/Denver", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    $("sos-acc").textContent = `±${Math.round(p.acc)} m · ${mtTime} MT`;
   }
   function sosText() {
     const p = state.pos;
-    if (!p) return "正在定位，请稍候";
+    if (!p) return "正在定位，请稍候 / Acquiring GPS location, please wait...";
     const r = resortAt(p.lng, p.lat);
-    return `SOS 我需要帮助\n位置: ${r ? r.fullName + " - " : ""}${state.whereText || ""}\n坐标: ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} (±${Math.round(p.acc)} m)\n海拔: ${p.alt != null ? Math.round(p.alt * FT) + " ft" : "--"}\nApple 地图: https://maps.apple.com/?ll=${p.lat},${p.lng}&q=SOS`;
+    const dms = `${toDMS(p.lat, "N", "S")} ${toDMS(p.lng, "E", "W")}`;
+    const elev = p.alt != null ? `${Math.round(p.alt * FT).toLocaleString()} ft / ${Math.round(p.alt)} m` : "--";
+    const mtTime = new Date(p.t).toLocaleTimeString("en-US", { timeZone: "America/Denver", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const resortLine = r ? r.fullName : "Outside Resort / 雪场外";
+    const locEn = state.whereEn || "Unknown";
+    const locCn = state.whereText || "--";
+    return [
+      "🆘 SOS 紧急求助 / EMERGENCY SOS — I NEED HELP",
+      `雪场 / Resort: ${resortLine}`,
+      `位置 / Location: ${locEn} (${locCn})`,
+      `坐标 / GPS: ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} (±${Math.round(p.acc)} m)`,
+      `度分秒 / DMS: ${dms}`,
+      `海拔 / Elevation: ${elev}`,
+      `时间 / Time: ${mtTime} MT`,
+      `地图 / Map: https://maps.apple.com/?ll=${p.lat.toFixed(5)},${p.lng.toFixed(5)}&q=SOS`
+    ].join("\n");
   }
   $("sos-btn").addEventListener("click", () => { startGps(); fillSos(); $("sos-dialog").showModal(); });
   $("sos-copy").addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(sosText()); toast("已复制位置信息"); } catch { prompt("复制以下内容：", sosText()); }
+    try { await navigator.clipboard.writeText(sosText()); toast("已复制双语求助信息 / Bilingual SOS copied"); } catch { prompt("复制以下内容 / Copy below:", sosText()); }
   });
   $("sos-share").addEventListener("click", async () => {
-    if (navigator.share) { try { await navigator.share({ title: "SOS 位置", text: sosText() }); } catch { /* cancelled */ } }
-    else { try { await navigator.clipboard.writeText(sosText()); toast("已复制位置信息"); } catch { /* */ } }
+    if (navigator.share) { try { await navigator.share({ title: "🆘 SOS 紧急求助 / Emergency SOS", text: sosText() }); } catch { /* cancelled */ } }
+    else { try { await navigator.clipboard.writeText(sosText()); toast("已复制双语求助信息 / Bilingual SOS copied"); } catch { /* */ } }
   });
 
   // ---------------------------------------------------------------- export

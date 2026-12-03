@@ -614,11 +614,16 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 .guide-list { margin: 0 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.55; color: var(--muted); }
 .guide-list code { background: var(--surface-2); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
 
-.sos-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 6px 12px; margin-bottom: 12px; }
+.sos-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 6px 12px; margin-bottom: 10px; }
 .sos-row { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
 .sos-row:last-child { border-bottom: none; }
 .sos-row span { color: var(--muted); flex-shrink: 0; }
 .sos-row strong { text-align: right; font-variant-numeric: tabular-nums; word-break: break-word; }
+.sos-note p { margin: 0 0 5px; line-height: 1.45; }
+.sos-note p:last-child { margin-bottom: 0; }
+.sos-note-en { font-size: 11.5px; opacity: 0.9; }
+.sos-actions > * { flex: 1 1 44% !important; }
+.sos-actions .patrol-fill, .sos-actions .danger-fill { flex: 1 1 100% !important; }
 
 .toast {
   position: absolute; left: 50%; top: calc(var(--safe-top) + 120px); transform: translateX(-50%); z-index: 50;

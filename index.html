@@ -349,23 +349,26 @@
   <!-- ============ SOS Dialog ============ -->
   <dialog id="sos-dialog" class="sheet">
     <div class="dialog-header">
-      <h2>🆘 紧急求助</h2>
-      <button class="icon-btn" type="button" data-close aria-label="关闭">✕</button>
+      <h2>🆘 紧急求助 / Emergency SOS</h2>
+      <button class="icon-btn" type="button" data-close aria-label="关闭 / Close">✕</button>
     </div>
     <div class="dialog-body">
       <div class="sos-card">
-        <div class="sos-row"><span>坐标</span><strong id="sos-coords">--</strong></div>
-        <div class="sos-row"><span>度分秒</span><strong id="sos-dms">--</strong></div>
-        <div class="sos-row"><span>海拔</span><strong id="sos-alt">--</strong></div>
-        <div class="sos-row"><span>附近</span><strong id="sos-near">--</strong></div>
-        <div class="sos-row"><span>精度 / 时间</span><strong id="sos-acc">--</strong></div>
+        <div class="sos-row"><span>坐标 / GPS</span><strong id="sos-coords">--</strong></div>
+        <div class="sos-row"><span>度分秒 / DMS</span><strong id="sos-dms">--</strong></div>
+        <div class="sos-row"><span>海拔 / Elev</span><strong id="sos-alt">--</strong></div>
+        <div class="sos-row"><span>位置 / Trail</span><strong id="sos-near">--</strong></div>
+        <div class="sos-row"><span>精度 / Acc</span><strong id="sos-acc">--</strong></div>
       </div>
-      <p class="hint" id="sos-note">向 Ski Patrol 或 911 报告上面的<strong>雪道名 + 坐标</strong>。没有自家运营商信号时，911 仍可能通过其他运营商接通；iPhone 14 及以上还支持「卫星紧急求救」。</p>
-      <div class="dialog-actions wrap">
-        <a id="sos-patrol" class="primary-btn patrol-fill" href="tel:9707541911">⛑ 呼叫 Vail Ski Patrol</a>
-        <a class="primary-btn danger-fill" href="tel:911">📞 拨打 911</a>
-        <button id="sos-copy" class="secondary-btn" type="button">复制位置</button>
-        <button id="sos-share" class="secondary-btn" type="button">分享位置</button>
+      <div class="hint sos-note" id="sos-note">
+        <p>向 Ski Patrol 或 911 报告上面的<strong>雪道名 + 坐标</strong>。无信号时 911 仍可能漫游接通，iPhone 14+ 支持卫星求救。</p>
+        <p class="sos-note-en">Report the <strong>trail name &amp; GPS coordinates</strong> above to Ski Patrol or 911. 911 may roam without carrier service; iPhone 14+ supports Emergency SOS via satellite.</p>
+      </div>
+      <div class="dialog-actions wrap sos-actions">
+        <a id="sos-patrol" class="primary-btn patrol-fill" href="tel:9707541911">⛑ Call Vail Ski Patrol</a>
+        <a class="primary-btn danger-fill" href="tel:911">📞 拨打 / Call 911</a>
+        <button id="sos-copy" class="secondary-btn" type="button">📋 复制 / Copy</button>
+        <button id="sos-share" class="secondary-btn" type="button">📤 分享 / Share</button>
       </div>
     </div>
   </dialog>
