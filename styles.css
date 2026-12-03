@@ -565,7 +565,8 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 :root[data-clean="on"] .zoom-group,
 :root[data-clean="on"] .map-controls,
 :root[data-clean="on"] .telemetry-bar,
-:root[data-feature="on"] .telemetry-bar {
+:root[data-feature="on"] .telemetry-bar,
+:root[data-feature="on"] .route-bar {
   display: none !important;
 }
 :root[data-clean="on"] .top-hud {

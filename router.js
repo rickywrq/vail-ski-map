@@ -185,9 +185,22 @@
     return picked.length ? picked : cands.slice(0, 3);
   }
 
+  function goalNodes(graph, pt) {
+    const { nodes } = graph;
+    const cands = [];
+    for (let i = 0; i < nodes.length; i++) {
+      cands.push([distM(nodes[i], pt), i]);
+    }
+    cands.sort((a, b) => a[0] - b[0]);
+    const near = cands.filter((c) => c[0] <= 220).slice(0, 15);
+    if (near.length) return near;
+    const wider = cands.filter((c) => c[0] <= 320).slice(0, 10);
+    return wider.length ? wider : cands.slice(0, 3);
+  }
+
   function runDijkstra(graph, startPt, endPt, maxRank) {
     const starts = eligibleNodes(graph, startPt, maxRank);
-    const goalsList = eligibleNodes(graph, endPt, maxRank);
+    const goalsList = goalNodes(graph, endPt);
     if (!starts.length || !goalsList.length) return null;
 
     const goals = new Set(goalsList.map((g) => g[1]));

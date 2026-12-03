@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.4.10";
+  const APP_VERSION = "3.5.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -59,7 +59,7 @@
   const ALL_DIFFS = ["green", "blue", "black", "double-black"];
   const storedSettings = store.get("settings", {});
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "std", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false, terrain3d: false },
+    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "std", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false },
     storedSettings
   );
   if (settings.tempUnit !== "c" && settings.tempUnit !== "f") settings.tempUnit = "c";
@@ -126,7 +126,8 @@
     suppressClick: false,
     outsideWarned: false,
     pendingPin: null,
-    lastHeadingEase: 0
+    lastHeadingEase: 0,
+    terrain3d: false
   };
 
   let map = null;
@@ -166,6 +167,20 @@
     expert: { label: "◆◆ 双黑", cls: "double-black", sym: "◆◆" },
     unknown: { label: "雪道", cls: "", sym: "" }
   };
+  const DIFF_GROUP_ORDER = ["green", "blue", "black", "double-black"];
+  const DIFF_GROUP_META = {
+    green: { cls: "green", label: "● 绿道", sym: "●" },
+    blue: { cls: "blue", label: "■ 蓝道", sym: "■" },
+    black: { cls: "black", label: "◆ 黑道", sym: "◆" },
+    "double-black": { cls: "double-black", label: "◆◆ 双黑", sym: "◆◆" }
+  };
+  function diffGroupKey(raw) {
+    if (raw === "novice" || raw === "easy") return "green";
+    if (raw === "intermediate") return "blue";
+    if (raw === "advanced") return "black";
+    if (raw === "expert") return "double-black";
+    return null;
+  }
   const AERIALWAY = {
     gondola: "Gondola 缆车厢", chair_lift: "Chairlift 吊椅", mixed_lift: "Chondola 混合", platter: "Platter 拖牵",
     "t-bar": "T-bar 拖牵", j_bar: "J-bar 拖牵", drag_lift: "拖牵", magic_carpet: "魔毯", cable_car: "Cable car", rope_tow: "拖绳"
@@ -856,13 +871,12 @@
     const bm = BASEMAPS[id];
     if (!bm) return;
     map.addSource("basemap-src", { type: "raster", tiles: [bm.tileUrl], tileSize: 256, maxzoom });
-    const beforeId = map.getLayer("terrain-hillshade") ? "terrain-hillshade" : "runs-area";
-    map.addLayer({ id: "basemap-layer", type: "raster", source: "basemap-src" }, beforeId);
+    map.addLayer({ id: "basemap-layer", type: "raster", source: "basemap-src" }, "runs-area");
     applyBasemapPaint();
   }
 
   function syncTerrain3dUI() {
-    const on = Boolean(settings.terrain3d);
+    const on = Boolean(state.terrain3d);
     const btn = $("terrain-3d-btn");
     if (btn) {
       btn.classList.toggle("active", on);
@@ -875,7 +889,7 @@
   let terrainBusy = false;
   let terrainApplied = false;
   let terrainCleanup = null;
-  let pre3dBearing = 0;
+  let syncingElev = false;
 
   function cancelTerrainPending() {
     if (terrainCleanup) {
@@ -884,7 +898,7 @@
     }
   }
 
-  function ensureTerrainSources(dark) {
+  function ensureTerrainSource() {
     if (!map.getSource("terrain-dem")) {
       map.addSource("terrain-dem", {
         type: "raster-dem",
@@ -894,31 +908,30 @@
         maxzoom: DEM_MAX_Z
       });
     }
-    if (!map.getSource("terrain-hillshade-dem")) {
-      map.addSource("terrain-hillshade-dem", {
-        type: "raster-dem",
-        tiles: [DEM_TILE_URL],
-        tileSize: 256,
-        encoding: "terrarium",
-        maxzoom: DEM_MAX_Z
-      });
+  }
+
+  function getTerrainElev(pt) {
+    if (!mapReady || !pt) return null;
+    const ev = map.queryTerrainElevation?.(pt);
+    return typeof ev === "number" && Number.isFinite(ev) && ev > 100 ? ev : null;
+  }
+
+  function sync3dCenterElevation() {
+    if (!mapReady || !state.terrain3d || terrainBusy || syncingElev || !map.getTerrain()) return false;
+    const ev = getTerrainElev(map.getCenter());
+    if (ev == null) return false;
+    const cur = map.getCenterElevation?.() || 0;
+    if (Math.abs(cur - ev) > 30) {
+      syncingElev = true;
+      try {
+        map.setCenterElevation?.(ev);
+        map.triggerRepaint();
+      } finally {
+        syncingElev = false;
+      }
+      return true;
     }
-    if (!map.getLayer("terrain-hillshade")) {
-      const before = map.getLayer("runs-area") ? "runs-area" : undefined;
-      map.addLayer({
-        id: "terrain-hillshade",
-        type: "hillshade",
-        source: "terrain-hillshade-dem",
-        layout: { visibility: "none" },
-        paint: {
-          "hillshade-exaggeration": dark ? 0.36 : 0.25,
-          "hillshade-shadow-color": dark ? "#020617" : "#334155",
-          "hillshade-highlight-color": dark ? "#475569" : "#ffffff"
-        }
-      }, before);
-    } else {
-      map.setPaintProperty("terrain-hillshade", "hillshade-exaggeration", dark ? 0.36 : 0.25);
-    }
+    return false;
   }
 
   function finishTerrainStep(appliedState) {
@@ -926,7 +939,7 @@
     terrainApplied = appliedState;
     terrainBusy = false;
     // Reconcile if user toggled again while this transition was in flight (always in a clean macrotask)
-    if (Boolean(settings.terrain3d) !== terrainApplied) {
+    if (Boolean(state.terrain3d) !== terrainApplied) {
       setTimeout(() => applyTerrain3d(true), 30);
     }
   }
@@ -945,14 +958,13 @@
     const z = Number.isFinite(keepZoom) ? keepZoom : map.getZoom();
     const b = Number.isFinite(keepBearing) ? keepBearing : map.getBearing();
     try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
-    // Remove terrain-dem source so re-enabling 3D always builds a fresh SourceCache without stale GPU textures
+    // Free DEM GPU textures so iOS Safari stays well under its WebGL memory cap in 2D
     try { if (map.getSource("terrain-dem")) map.removeSource("terrain-dem"); } catch { /* ignore */ }
-    if (map.getLayer("terrain-hillshade")) map.setLayoutProperty("terrain-hillshade", "visibility", "none");
     map.touchPitch.disable();
-    map.setMaxPitch(0);
     map.setMaxZoom(18);
     if (r) map.setMaxBounds(resortMaxBounds(r));
     map.jumpTo({ center: c, zoom: z, bearing: b, pitch: 0, elevation: 0 });
+    map.setMaxPitch(0);
     map.triggerRepaint();
   }
 
@@ -961,12 +973,23 @@
     if (!terrainBusy) return;
     cancelTerrainPending();
     terrainBusy = false;
-    if (settings.terrain3d) {
-      terrainApplied = true;
+    if (state.terrain3d) {
+      if (map.getTerrain()) {
+        terrainApplied = true;
+        map.setMaxZoom(14.6);
+      } else {
+        // User grabbed the map before setTerrain even mounted: abort cleanly back to 2D
+        state.terrain3d = false;
+        terrainApplied = false;
+        syncTerrain3dUI();
+        setTimeout(() => {
+          if (!state.terrain3d && mapReady) clearTerrainCleanly(map.getCenter(), map.getZoom(), map.getBearing());
+        }, 0);
+      }
     } else {
       // User interrupted 3D->2D flatten: safely tear down terrain outside MapLibre's event stack at current pos
       setTimeout(() => {
-        if (settings.terrain3d || !mapReady) return;
+        if (state.terrain3d || !mapReady) return;
         clearTerrainCleanly(map.getCenter(), map.getZoom(), map.getBearing());
         terrainApplied = false;
       }, 0);
@@ -976,18 +999,12 @@
   function applyTerrain3d(animatePitch = true) {
     syncTerrain3dUI();
     if (!mapReady) return;
-    const want = Boolean(settings.terrain3d);
-    const dark = resolvedTheme() === "dark";
+    const want = Boolean(state.terrain3d);
 
-    // Never tear down / recreate MapLibre WebGL terrain mid-transition: let the current 300-450ms step finish,
-    // then finishTerrainStep() automatically reconciles to the latest settings.terrain3d!
+    // Never tear down / recreate MapLibre WebGL terrain mid-transition: let the current step finish,
+    // then finishTerrainStep() automatically reconciles to the latest state.terrain3d.
     if (terrainBusy) return;
-    if (want === terrainApplied) {
-      if (want && map.getLayer("terrain-hillshade")) {
-        map.setPaintProperty("terrain-hillshade", "hillshade-exaggeration", dark ? 0.36 : 0.25);
-      }
-      return;
-    }
+    if (want === terrainApplied) return;
 
     terrainBusy = true;
     const anchor = safeCenter(map.getCenter());
@@ -996,81 +1013,53 @@
     const r = currentResort();
 
     if (want) {
-      ensureTerrainSources(dark);
-      if (map.getLayer("terrain-hillshade")) {
-        map.setLayoutProperty("terrain-hillshade", "visibility", "visible");
-      }
+      ensureTerrainSource();
       // Relax maxBounds while pitched so 3D tilt at overview zoom never hits the bounds clamp wall
-      if (r) {
-        const [w, s, e, n] = r.bbox;
-        map.setMaxBounds([[w - 0.16, s - 0.14], [e + 0.16, n + 0.14]]);
-      }
+      if (r) map.setMaxBounds(resortMaxBounds(r));
       map.setMaxPitch(52);
-      map.setMaxZoom(14.6);
       map.touchPitch.enable();
 
       // Defer setTerrain to a clean macrotask (never synchronously inside a DOM/render callback)
       const startTimer = setTimeout(() => {
         if (!mapReady) { terrainBusy = false; return; }
+        if (!state.terrain3d) {
+          clearTerrainCleanly(map.getCenter(), map.getZoom(), map.getBearing());
+          finishTerrainStep(false);
+          return;
+        }
         if (!map.getTerrain()) {
           try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.0 }); } catch { /* ignore */ }
         }
         map.triggerRepaint();
         if (!animatePitch || map.getPitch() >= 38) {
+          map.setMaxZoom(14.6);
           finishTerrainStep(true);
+          sync3dCenterElevation();
           return;
         }
         let tilted = false;
         let waitTimer = null;
         let safetyTimer = null;
-        let postElevListener = null;
-        const getElev = (pt) => {
-          const ev = map.queryTerrainElevation?.(pt);
-          return typeof ev === "number" && Number.isFinite(ev) && ev > 100 ? ev : null;
-        };
-        const syncCenterElev = (pt, z, b, p) => {
-          const ev = getElev(pt);
-          if (ev != null) {
-            const cur = map.getCenterElevation?.() || 0;
-            if (Math.abs(cur - ev) > 15) {
-              if (z != null) map.jumpTo({ center: pt, zoom: z, bearing: b, pitch: p, elevation: ev });
-              else map.setCenterElevation?.(ev);
-            }
-            map.triggerRepaint();
-            return true;
-          }
-          return false;
-        };
         const doTilt = () => {
           if (tilted) return;
           tilted = true;
           clearTimeout(waitTimer);
           map.off("sourcedata", onData);
-          if (!settings.terrain3d) {
+          if (!state.terrain3d) {
             finishTerrainStep(true);
             return;
           }
           // Keep current bearing (no dizzying 180° spin) and tilt cleanly in place at safe mountain altitude
-          const targetBearing = anchorBearing;
           const targetZoom = Math.min(anchorZoom, 13.8);
-          const ev = getElev(anchor);
+          const ev = getTerrainElev(anchor);
           const onTiltEnd = () => {
             clearTimeout(safetyTimer);
             setTimeout(() => {
-              if (settings.terrain3d && mapReady) {
-                if (!syncCenterElev(anchor, targetZoom, targetBearing, 42)) {
-                  postElevListener = (e) => {
-                    if (e.sourceId !== "terrain-dem" || !settings.terrain3d) return;
-                    if (syncCenterElev(map.getCenter())) {
-                      map.off("sourcedata", postElevListener);
-                      postElevListener = null;
-                    }
-                  };
-                  map.on("sourcedata", postElevListener);
-                  setTimeout(() => { if (postElevListener) { map.off("sourcedata", postElevListener); postElevListener = null; } }, 4000);
-                }
+              if (state.terrain3d && mapReady) {
+                map.setMaxZoom(14.6);
               }
               finishTerrainStep(true);
+              sync3dCenterElevation();
             }, 0);
           };
           map.once("moveend", onTiltEnd);
@@ -1078,14 +1067,13 @@
           terrainCleanup = () => {
             clearTimeout(safetyTimer);
             map.off("moveend", onTiltEnd);
-            if (postElevListener) { map.off("sourcedata", postElevListener); postElevListener = null; }
           };
-          const easeOpts = { center: anchor, zoom: targetZoom, bearing: targetBearing, pitch: 42, duration: 480 };
+          const easeOpts = { center: anchor, zoom: targetZoom, bearing: anchorBearing, pitch: 42, duration: 480 };
           if (ev != null) easeOpts.elevation = ev;
           map.easeTo(easeOpts);
         };
         const onData = (e) => {
-          if (e.sourceId === "terrain-dem" && getElev(anchor) != null) setTimeout(doTilt, 16);
+          if (e.sourceId === "terrain-dem" && getTerrainElev(anchor) != null) setTimeout(doTilt, 16);
         };
         terrainCleanup = () => {
           tilted = true;
@@ -1093,7 +1081,7 @@
           clearTimeout(safetyTimer);
           map.off("sourcedata", onData);
         };
-        if (getElev(anchor) != null) {
+        if (getTerrainElev(anchor) != null) {
           setTimeout(doTilt, 16);
         } else {
           map.on("sourcedata", onData);
@@ -1150,6 +1138,7 @@
     state.byFid.clear();
     state.runsByKey.clear();
     state.routerGraphs = {};
+    for (const k of Object.keys(resortBoundsCache)) delete resortBoundsCache[k];
     for (const f of [...runs, ...lifts, ...pois]) {
       f.bbox = bboxOf(geomCoords(f.geometry));
       state.byFid.set(f.properties.fid, f);
@@ -1214,6 +1203,23 @@
     return featureAnchor(f);
   }
 
+  function featureElevation(f, kind) {
+    if (!f?.properties) return null;
+    const p = f.properties;
+    if (kind === "pin") return p.ele ?? null;
+    if (kind === "lift") return p.ele_bottom ?? p.ele_top ?? p.ele_m ?? null;
+    if (kind === "run") {
+      const segs = getRunGroup(f);
+      let top = -Infinity;
+      for (const s of segs) {
+        if (s.properties?.ele_top != null && s.properties.ele_top > top) top = s.properties.ele_top;
+      }
+      if (top > -Infinity) return top;
+      return p.ele_top ?? p.ele_bottom ?? p.ele_m ?? null;
+    }
+    return p.ele_m ?? null;
+  }
+
   function groupBbox(segs) {
     let w = 180, s = 90, e = -180, n = -90;
     for (const f of segs) {
@@ -1236,8 +1242,16 @@
     };
     for (const f of state.lifts) add(f, "lift", "🚡 " + (AERIALWAY[f.properties.aerialway] || "Lift").split(" ")[0], "lift");
     for (const f of state.runs) {
-      const d = DIFF[f.properties.difficulty] || DIFF.unknown;
-      add(f, "run", d.label.replace(/ (Novice|Easy)$/, ""), d.cls || "unknown");
+      const segs = getRunGroup(f);
+      const groups = DIFF_GROUP_ORDER.filter((g) => segs.some((s) => diffGroupKey(s.properties?.difficulty) === g));
+      if (groups.length > 1) {
+        const syms = groups.map((g) => DIFF_GROUP_META[g].sym).join("/");
+        const hardest = DIFF_GROUP_META[groups[groups.length - 1]];
+        add(f, "run", `${syms} 混合`, hardest.cls);
+      } else {
+        const d = DIFF[f.properties.difficulty] || DIFF.unknown;
+        add(f, "run", d.label.replace(/ (Novice|Easy)$/, ""), d.cls || "unknown");
+      }
     }
     for (const f of state.pois) add(f, "poi", POI_CAT[f.properties.category] || f.properties.category, `cat-${f.properties.category}`);
     state.searchIndex = idx.sort((a, b) => a.name.localeCompare(b.name));
@@ -1279,8 +1293,8 @@
 
   function resortMaxBounds(r) {
     const [w, s, e, n] = r.bbox;
-    const dx = settings.terrain3d ? 0.16 : 0.07;
-    const dy = settings.terrain3d ? 0.14 : 0.05;
+    const dx = state.terrain3d ? 0.16 : 0.07;
+    const dy = state.terrain3d ? 0.14 : 0.05;
     return [[w - dx, s - dy], [e + dx, n + dy]];
   }
 
@@ -1420,8 +1434,11 @@
       const segs = state.runsByKey.get(k);
       const first = segs && segs[0];
       if (!first) return "";
-      const d = DIFF[first.properties.difficulty] || DIFF.unknown;
-      return `<button type="button" class="skied-chip" data-skied-fid="${esc(first.properties.fid)}">${d.sym} ${esc(first.properties.name)}</button>`;
+      const groups = DIFF_GROUP_ORDER.filter((g) => segs.some((s) => diffGroupKey(s.properties?.difficulty) === g));
+      const sym = groups.length > 1
+        ? groups.map((g) => DIFF_GROUP_META[g].sym).join("/")
+        : (DIFF[first.properties.difficulty] || DIFF.unknown).sym;
+      return `<button type="button" class="skied-chip" data-skied-fid="${esc(first.properties.fid)}">${sym} ${esc(first.properties.name)}</button>`;
     }).join("");
   }
   $("skied-chips").addEventListener("click", (e) => {
@@ -1440,21 +1457,6 @@
   });
 
   // ---------------------------------------------------------------- feature card
-  const DIFF_GROUP_ORDER = ["green", "blue", "black", "double-black"];
-  const DIFF_GROUP_META = {
-    green: { cls: "green", label: "● 绿道", sym: "●" },
-    blue: { cls: "blue", label: "■ 蓝道", sym: "■" },
-    black: { cls: "black", label: "◆ 黑道", sym: "◆" },
-    "double-black": { cls: "double-black", label: "◆◆ 双黑", sym: "◆◆" }
-  };
-  function diffGroupKey(raw) {
-    if (raw === "novice" || raw === "easy") return "green";
-    if (raw === "intermediate") return "blue";
-    if (raw === "advanced") return "black";
-    if (raw === "expert") return "double-black";
-    return null;
-  }
-
   function describeFeature(f, kind) {
     const p = f.properties || {};
     const out = { badgeCls: "", badge: "", badges: [], title: "", parts: [] };
@@ -1823,7 +1825,7 @@
     const { f, kind } = state.selected;
     const a = groupAnchor(f, kind);
     const d = describeFeature(f, kind);
-    const ele = kind === "pin" ? f.properties.ele : f.properties.ele_m ?? null;
+    const ele = featureElevation(f, kind);
     setTarget({ name: d.title, lng: a[0], lat: a[1], ele, note: kind === "lift" ? "下站" : kind === "run" ? "入口" : "" });
   });
   $("feature-pin").addEventListener("click", () => {
@@ -1834,8 +1836,9 @@
       if (pin) sharePin(pin);
       return;
     }
-    const a = featureAnchor(f);
-    openPinDialog({ lng: a[0], lat: a[1], source: describeFeature(f, kind).title, name: describeFeature(f, kind).title, ele: f.properties.ele_m ?? null });
+    const a = groupAnchor(f, kind);
+    const title = describeFeature(f, kind).title;
+    openPinDialog({ lng: a[0], lat: a[1], source: title, name: title, ele: featureElevation(f, kind) });
   });
   $("feature-extra").addEventListener("click", () => {
     if (state.selected?.kind === "pin") {
@@ -2276,10 +2279,10 @@
       map.fitBounds(resortContentBounds(state.resortId), { padding: 8, bearing: map.getBearing(), duration: 700 });
       return;
     }
-    if (level === "close" && settings.terrain3d) {
+    if (level === "close" && state.terrain3d) {
       // Ultra-close 200 ft fork view works best in flat 2D (3D caps at z=14.6 to stay above mountain peaks)
-      settings.terrain3d = false;
-      saveSettings();
+      cancelTerrainPending();
+      state.terrain3d = false;
       syncTerrain3dUI();
       clearTerrainCleanly(map.getCenter(), map.getZoom(), map.getBearing());
       terrainApplied = false;
@@ -2488,7 +2491,9 @@
   $("reset-north-btn").addEventListener("click", () => {
     state.headingUp = false;
     updateGpsButton();
-    map.easeTo({ bearing: 0, pitch: 0, duration: 400 });
+    const opts = { bearing: 0, duration: 400 };
+    if (!state.terrain3d) opts.pitch = 0;
+    map.easeTo(opts);
   });
 
   // ---------------------------------------------------------------- navigation target
@@ -2604,7 +2609,6 @@
     $("pin-dialog").showModal();
   }
 
-  $("pin-btn")?.addEventListener("click", () => openPinDialog());
   $("pin-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const pp = state.pendingPin;
@@ -2643,6 +2647,14 @@
     }
   }
 
+  function formatRouteSummary(r, req) {
+    if (!r.steps.length && req?.fromPt && req?.toPt) {
+      return `已在目标附近（直线约 ${fmtDist(haversine(req.fromPt[0], req.fromPt[1], req.toPt[0], req.toPt[1]))}）`;
+    }
+    const maxDiffText = ["", "仅绿道", "最高蓝道", "含黑道", "含双黑"][r.maxRankUsed] || "";
+    return `滑行 ${fmtDist(r.totalSkiM)} · ${r.liftCount} 趟缆车${maxDiffText ? " · " + maxDiffText : ""}`;
+  }
+
   function planSkiRoute(req) {
     const rid = req.resortId || state.resortId;
     const maxRank = Number(req.maxRank) || settings.routeRank || 2;
@@ -2679,15 +2691,16 @@
     map.getSource("routeRuns").setData({ type: "FeatureCollection", features: res.runFeatures });
     map.getSource("routeLifts").setData({ type: "FeatureCollection", features: res.liftFeatures });
 
-    const maxDiffText = ["", "仅绿道", "最高蓝道", "含黑道", "含双黑"][res.maxRankUsed] || "";
-    $("route-summary").textContent = `滑行 ${fmtDist(res.totalSkiM)} · ${res.liftCount} 趟缆车${maxDiffText ? " · " + maxDiffText : ""}`;
+    $("route-summary").textContent = formatRouteSummary(res, req);
 
     const clsFor = (st) => st.kind === "lift" ? "lift" : (DIFF[st.difficulty]?.cls || "blue");
-    $("route-steps").innerHTML = res.steps.map((st, idx) => {
-      const icon = st.kind === "lift" ? "🚡" : (DIFF[st.difficulty]?.sym || "⛷");
-      const sep = idx > 0 ? `<span class="rstep-arrow">→</span>` : "";
-      return `${sep}<span class="rstep ${clsFor(st)}">${icon} ${esc(st.name)}</span>`;
-    }).join("");
+    $("route-steps").innerHTML = res.steps.length
+      ? res.steps.map((st, idx) => {
+          const icon = st.kind === "lift" ? "🚡" : (DIFF[st.difficulty]?.sym || "⛷");
+          const sep = idx > 0 ? `<span class="rstep-arrow">→</span>` : "";
+          return `${sep}<span class="rstep ${clsFor(st)}">${icon} ${esc(st.name)}</span>`;
+        }).join("")
+      : `<span class="hint" style="margin:0;">距离很近，步行或滑行即可直接到达。</span>`;
 
     // Fit map to planned route
     const allCoords = [
@@ -2848,6 +2861,8 @@
     if (!payload) {
       $("wx-updated").textContent = navigator.onLine ? "点击右侧「刷新」拉取山顶/山脚实况" : "当前离线且尚无天气缓存（连网刷新一次即可离线查看）";
       alertEl.classList.add("hidden");
+      $("wx-summit-icon").textContent = "❄️";
+      $("wx-base-icon").textContent = "⛅";
       ["wx-summit-temp", "wx-base-temp", "wx-snow-24", "wx-snow-48", "wx-freeze"].forEach((id) => ($(id).textContent = "--"));
       $("wx-summit-meta").textContent = "等待刷新";
       $("wx-base-meta").textContent = "等待刷新";
@@ -2897,21 +2912,30 @@
     }).join("");
   }
 
-  let weatherLoading = false;
+  const weatherLoadingSet = new Set();
+  function syncWxRefreshBtn() {
+    const btn = $("wx-refresh-btn");
+    if (!btn) return;
+    const busy = weatherLoadingSet.has(state.resortId);
+    btn.disabled = busy;
+    btn.textContent = busy ? "刷新中..." : "🔄 刷新";
+  }
   async function loadWeather(resortId = state.resortId, force = false) {
     const r = state.resortById[resortId];
     if (!r || !r.weather) return;
     const cacheKey = `weather:${resortId}`;
     const cached = store.get(cacheKey, null);
-    renderWeatherData(r, cached);
+    if (state.resortId === resortId) {
+      renderWeatherData(r, cached);
+      syncWxRefreshBtn();
+    }
     const fresh = cached && Date.now() - cached.fetchedAt < 25 * 60 * 1000;
-    if ((!force && fresh) || !navigator.onLine || weatherLoading) {
+    if ((!force && fresh) || !navigator.onLine || weatherLoadingSet.has(resortId)) {
       if (force && !navigator.onLine) toast("当前离线，已显示上次缓存的雪场天气");
       return;
     }
-    weatherLoading = true;
-    const btn = $("wx-refresh-btn");
-    if (btn) { btn.disabled = true; btn.textContent = "刷新中..."; }
+    weatherLoadingSet.add(resortId);
+    syncWxRefreshBtn();
     try {
       const sPt = r.weather.summit.coords;
       const bPt = r.weather.base.coords;
@@ -2980,8 +3004,8 @@
     } catch {
       if (force) toast("天气刷新失败，请稍后重试");
     } finally {
-      weatherLoading = false;
-      if (btn) { btn.disabled = false; btn.textContent = "🔄 刷新"; }
+      weatherLoadingSet.delete(resortId);
+      syncWxRefreshBtn();
     }
   }
 
@@ -3092,9 +3116,10 @@
     else if (act === "go") {
       const f = state.byFid.get(el.dataset.fid);
       if (!f) return;
-      const a = featureAnchor(f);
+      const kind = el.dataset.kind;
+      const a = groupAnchor(f, kind);
       dlg.close();
-      setTarget({ name: f.properties.name || POI_CAT[f.properties.category], lng: a[0], lat: a[1], ele: f.properties.ele_m ?? null, note: el.dataset.kind === "lift" ? "下站" : "" });
+      setTarget({ name: f.properties.name || POI_CAT[f.properties.category], lng: a[0], lat: a[1], ele: featureElevation(f, kind), note: kind === "lift" ? "下站" : kind === "run" ? "入口" : "" });
     } else if (act === "new-pin") { dlg.close(); openPinDialog(); }
     else {
       const pin = state.pins.find((p) => p.id === el.dataset.pid);
@@ -3491,7 +3516,7 @@
     document.querySelectorAll('#units-seg input').forEach((i) => (i.checked = i.value === settings.units));
     document.querySelectorAll('#basemap-seg input').forEach((i) => (i.checked = i.value === settings.basemap));
     document.querySelectorAll('#quality-seg input').forEach((i) => (i.checked = i.value === settings.tileQuality));
-    $("set-terrain3d").checked = Boolean(settings.terrain3d);
+    $("set-terrain3d").checked = Boolean(state.terrain3d);
     $("set-pois").checked = settings.showPois;
     $("set-arrows").checked = settings.arrows;
     $("set-slope").checked = settings.slope;
@@ -3513,10 +3538,9 @@
     refreshUnitsUI();
   }));
   function toggleTerrain3d(nextVal) {
-    settings.terrain3d = typeof nextVal === "boolean" ? nextVal : !settings.terrain3d;
-    saveSettings();
+    state.terrain3d = typeof nextVal === "boolean" ? nextVal : !state.terrain3d;
     applyTerrain3d(true);
-    toast(settings.terrain3d ? "⛰️ 已开启 3D 地形视角（双指可上下倾斜）" : "已切回平面 2D 视角");
+    toast(state.terrain3d ? "⛰️ 已开启 3D 地形视角（双指可上下倾斜）" : "已切回平面 2D 视角");
   }
   $("terrain-3d-btn").addEventListener("click", () => toggleTerrain3d());
   $("set-terrain3d").addEventListener("change", (e) => toggleTerrain3d(e.target.checked));
@@ -3588,6 +3612,7 @@
     updateWhere();
     updateGuide();
     updateTrackUI();
+    if (state.activeRoute?.res?.ok) $("route-summary").textContent = formatRouteSummary(state.activeRoute.res, state.activeRoute);
     if (state.selected) showFeature(state.selected.f, state.selected.kind);
     if ($("nearby-dialog").open && state.nearbyTab === "weather") renderWeatherData(currentResort(), store.get(`weather:${state.resortId}`, null));
   }
@@ -3735,9 +3760,9 @@
 
   let packRunning = false;
   let packCancelled = false;
-  async function fetchTileWithRetry(url, retries = 2) {
+  async function fetchTileWithRetry(url, retries = 2, shouldCancel = null) {
     for (let attempt = 0; attempt <= retries; attempt++) {
-      if (packCancelled) return null;
+      if (shouldCancel?.()) return null;
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
       try {
@@ -3810,7 +3835,7 @@
         const worker = async () => {
           while (todo.length && !packCancelled) {
             const url = todo.shift();
-            const resp = await fetchTileWithRetry(url, 2);
+            const resp = await fetchTileWithRetry(url, 2, () => packCancelled);
             if (packCancelled) break;
             if (resp) {
               try {
@@ -3909,7 +3934,7 @@
     if (cacheStatsPending) return cacheStatsPending;
     cacheStatsPending = (async () => {
       try {
-        let shell = 0, totalTiles = 0, activeTiles = 0;
+        let shell = 0, totalTiles = 0, activeTiles = 0, demTiles = 0;
         const bmId = activeDownloadBasemapId();
         const bm = BASEMAPS[bmId];
         const names = await caches.keys();
@@ -3921,11 +3946,21 @@
           if (name.includes("tiles")) {
             totalTiles += n;
             if (name === bm.cache) activeTiles = n;
+            if (name === DEM_CACHE) demTiles = n;
           } else {
             shell += n;
           }
         }
         $("stat-cache").textContent = shell + totalTiles;
+        const demBtn = $("dem-cache-btn");
+        if (demBtn && !demRunning) {
+          const demNeed = allDemTileUrls().length;
+          demBtn.textContent = demTiles >= demNeed && demNeed > 0
+            ? `⛰️ 3D 地形已离线 ✅ (${demTiles}/${demNeed})`
+            : demTiles > 0
+              ? `⛰️ 缓存 3D 地形 (${demTiles}/${demNeed})`
+              : "⛰️ 缓存 3D 地形 (~5 MB)";
+        }
         const offline = !navigator.onLine;
         const pill = $("offline-status");
         const need = allTileUrls(bmId, activeMaxZoom()).length;
@@ -4066,6 +4101,32 @@
     map.touchPitch.disable(); // flat 2D only, never tilt into 3D
     mountScaleControl();
 
+    const canvas = map.getCanvas();
+    canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      if (state.terrain3d) {
+        cancelTerrainPending();
+        state.terrain3d = false;
+        terrainBusy = false;
+        terrainApplied = false;
+        syncTerrain3dUI();
+        try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
+        try { if (map.getSource("terrain-dem")) map.removeSource("terrain-dem"); } catch { /* ignore */ }
+      }
+    });
+    canvas.addEventListener("webglcontextrestored", () => {
+      if (!mapReady) return;
+      addMapImages();
+      map.touchPitch.disable();
+      map.setMaxPitch(state.terrain3d ? 52 : 0);
+      map.setMaxZoom(state.terrain3d ? 14.6 : 18);
+      map.triggerRepaint();
+      toast("地图渲染已自动恢复");
+    });
+
+    map.on("moveend", sync3dCenterElevation);
+    map.on("idle", sync3dCenterElevation);
+
     map.on("dragstart", () => {
       userMovedMap = true;
       interruptTerrainByUser();
@@ -4142,7 +4203,7 @@
       applyFilter();
       applyOverlayToggles();
       applyBasemap();
-      applyTerrain3d(false);
+      syncTerrain3dUI();
       applyPoiVisibility();
       updatePoiLabelField();
       updateZoomButtons();

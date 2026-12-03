@@ -3,7 +3,7 @@
  * - Ski data (data/*.json): stale-while-revalidate, network-first when the page asks with cache:"no-store"
  * - Topo tiles: cache-first, persisted across versions
  */
-const VERSION = "3.4.10";
+const VERSION = "3.5.0";
 const SHELL_CACHE = `skimap-shell-${VERSION}`;
 const DATA_CACHE = "skimap-data";
 const TILE_CACHES = [
@@ -109,8 +109,10 @@ self.addEventListener("fetch", (event) => {
       const cache = await caches.open(url.pathname.endsWith("/resorts.json") ? SHELL_CACHE : DATA_CACHE);
       const key = url.pathname.endsWith("/resorts.json") ? "./resorts.json" : "." + url.pathname.slice(url.pathname.indexOf("/data/"));
       const cached = await cache.match(key, { ignoreSearch: true });
-      const network = fetch(req.url, { cache: "no-store" }).then((resp) => {
-        if (resp.ok) cache.put(key, resp.clone());
+      const network = fetch(req.url, { cache: "no-store" }).then(async (resp) => {
+        if (resp.ok) {
+          try { await cache.put(key, resp.clone()); } catch { /* ignore concurrent put */ }
+        }
         return resp;
       });
       if (req.cache === "no-store" || req.cache === "reload" || !cached) {
@@ -141,7 +143,9 @@ self.addEventListener("fetch", (event) => {
     if (hit) return hit;
     try {
       const resp = await fetch(req);
-      if (resp.ok) (await caches.open(SHELL_CACHE)).put(req, resp.clone());
+      if (resp.ok) {
+        try { await (await caches.open(SHELL_CACHE)).put(req, resp.clone()); } catch { /* ignore concurrent put */ }
+      }
       return resp;
     } catch {
       return new Response("Offline", { status: 503 });
