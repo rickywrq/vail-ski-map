@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.3.2";
+  const APP_VERSION = "3.3.3";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1551,37 +1551,29 @@
 
   let userMovedMap = false;
   let lastViewportH = 0;
-  let fixedProbe = null;
+  let lastAppH = 0;
+  let lastHudBottom = 0;
 
   // iOS standalone PWA (black-translucent + viewport-fit=cover) has a WebKit bug where
-  // 100% / 100vh / position:fixed stops short by env(safe-area-inset-top) (~47–62px),
-  // leaving a blank chin strip at the very bottom of the screen. Measure & expand --app-h to screenH.
+  // 100% / 100vh / position:fixed stops short by env(safe-area-inset-top) (~47–62px).
+  // Pin --app-h monotonically to the physical screen height (only changing on orientation change)
+  // so it fills edge-to-edge without ever oscillating on resize events.
   function syncAppHeight() {
     const isIphone = /iPhone|iPod/.test(navigator.userAgent);
     if (!isIphone || !isStandalonePwa()) {
-      document.documentElement.style.removeProperty("--app-h");
+      if (lastAppH) {
+        lastAppH = 0;
+        document.documentElement.style.removeProperty("--app-h");
+      }
       return;
-    }
-    const focused = document.activeElement;
-    if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return;
-    if (!fixedProbe) {
-      fixedProbe = document.createElement("div");
-      fixedProbe.setAttribute("aria-hidden", "true");
-      fixedProbe.style.cssText = "position:fixed;inset:0;pointer-events:none;visibility:hidden;z-index:-1;";
-      document.body.appendChild(fixedProbe);
     }
     const isPortrait = window.matchMedia("(orientation: portrait)").matches;
     const screenH = isPortrait
       ? Math.max(window.screen.height || 0, window.screen.width || 0)
       : Math.min(window.screen.height || 0, window.screen.width || 0);
-    const fixedH = Math.round(fixedProbe.getBoundingClientRect().height || 0);
-    const innerH = Math.round(window.innerHeight || 0);
-    const baseH = Math.min(fixedH || innerH, innerH || fixedH);
-    const gap = screenH - baseH;
-    if (screenH > 0 && gap >= 1 && gap <= 110) {
+    if (screenH > 0 && screenH !== lastAppH) {
+      lastAppH = screenH;
       document.documentElement.style.setProperty("--app-h", `${screenH}px`);
-    } else {
-      document.documentElement.style.removeProperty("--app-h");
     }
   }
 
@@ -1590,8 +1582,10 @@
     const chipRow = $("chip-row");
     if (!chipRow) return;
     const rect = chipRow.getBoundingClientRect();
-    if (rect.height > 0 && rect.bottom > 0) {
-      document.documentElement.style.setProperty("--hud-bottom", `${Math.ceil(rect.bottom + 10)}px`);
+    const next = Math.ceil(rect.bottom + 10);
+    if (rect.height > 0 && rect.bottom > 0 && next !== lastHudBottom) {
+      lastHudBottom = next;
+      document.documentElement.style.setProperty("--hud-bottom", `${next}px`);
     }
   }
 
