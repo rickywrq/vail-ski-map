@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.4.8";
+  const APP_VERSION = "3.4.9";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1010,18 +1010,18 @@
         const [w, s, e, n] = r.bbox;
         map.setMaxBounds([[w - 0.16, s - 0.14], [e + 0.16, n + 0.14]]);
       }
-      map.setMaxPitch(58);
-      map.setMaxZoom(15.5);
+      map.setMaxPitch(52);
+      map.setMaxZoom(14.6);
       map.touchPitch.enable();
 
       // Defer setTerrain to a clean macrotask (never synchronously inside a DOM/render callback)
       const startTimer = setTimeout(() => {
         if (!mapReady) { terrainBusy = false; return; }
         if (!map.getTerrain()) {
-          try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.15 }); } catch { /* ignore */ }
+          try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.0 }); } catch { /* ignore */ }
         }
         map.triggerRepaint();
-        if (!animatePitch || map.getPitch() >= 40) {
+        if (!animatePitch || map.getPitch() >= 38) {
           finishTerrainStep(true);
           return;
         }
@@ -1055,18 +1055,15 @@
             finishTerrainStep(true);
             return;
           }
-          // Vail & Beaver Creek both face NORTH (summit to the south, valley to the north).
-          // Looking south (bearing=180°, just like real resort trail maps) places the camera over the open north valley.
-          pre3dBearing = anchorBearing;
-          const targetBearing = Math.abs(anchorBearing) < 45 ? 180 : anchorBearing;
-          const targetZoom = Math.min(anchorZoom, 14.4);
+          // Keep current bearing (no dizzying 180° spin) and tilt cleanly in place at safe mountain altitude
+          const targetBearing = anchorBearing;
+          const targetZoom = Math.min(anchorZoom, 13.8);
           const ev = getElev(anchor);
           const onTiltEnd = () => {
             clearTimeout(safetyTimer);
             setTimeout(() => {
               if (settings.terrain3d && mapReady) {
-                if (!syncCenterElev(anchor, targetZoom, targetBearing, 50)) {
-                  // DEM tile still arriving over slow network: clamp center elevation the moment it lands
+                if (!syncCenterElev(anchor, targetZoom, targetBearing, 42)) {
                   postElevListener = (e) => {
                     if (e.sourceId !== "terrain-dem" || !settings.terrain3d) return;
                     if (syncCenterElev(map.getCenter())) {
@@ -1082,13 +1079,13 @@
             }, 0);
           };
           map.once("moveend", onTiltEnd);
-          safetyTimer = setTimeout(onTiltEnd, 850);
+          safetyTimer = setTimeout(onTiltEnd, 800);
           terrainCleanup = () => {
             clearTimeout(safetyTimer);
             map.off("moveend", onTiltEnd);
             if (postElevListener) { map.off("sourcedata", postElevListener); postElevListener = null; }
           };
-          const easeOpts = { center: anchor, zoom: targetZoom, bearing: targetBearing, pitch: 50, duration: 550 };
+          const easeOpts = { center: anchor, zoom: targetZoom, bearing: targetBearing, pitch: 42, duration: 480 };
           if (ev != null) easeOpts.elevation = ev;
           map.easeTo(easeOpts);
         };
@@ -1129,7 +1126,7 @@
           clearTimeout(safetyTimer);
           map.off("moveend", onFlatEnd);
         };
-        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: pre3dBearing, pitch: 0, duration: 360 });
+        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0, duration: 320 });
       } else {
         teardown2d();
       }
@@ -1448,15 +1445,48 @@
   });
 
   // ---------------------------------------------------------------- feature card
+  const DIFF_GROUP_ORDER = ["green", "blue", "black", "double-black"];
+  const DIFF_GROUP_META = {
+    green: { cls: "green", label: "● 绿道", sym: "●" },
+    blue: { cls: "blue", label: "■ 蓝道", sym: "■" },
+    black: { cls: "black", label: "◆ 黑道", sym: "◆" },
+    "double-black": { cls: "double-black", label: "◆◆ 双黑", sym: "◆◆" }
+  };
+  function diffGroupKey(raw) {
+    if (raw === "novice" || raw === "easy") return "green";
+    if (raw === "intermediate") return "blue";
+    if (raw === "advanced") return "black";
+    if (raw === "expert") return "double-black";
+    return null;
+  }
+
   function describeFeature(f, kind) {
     const p = f.properties || {};
-    const out = { badgeCls: "", badge: "", title: "", parts: [] };
+    const out = { badgeCls: "", badge: "", badges: [], title: "", parts: [] };
     if (kind === "run") {
       const segs = getRunGroup(f);
       const d = DIFF[p.difficulty] || DIFF.unknown;
       out.badgeCls = d.cls;
       out.badge = d.label;
       out.title = p.name || "未命名雪道";
+
+      // Aggregate all difficulty components across every segment of this named run
+      const lenByGroup = new Map();
+      for (const s of segs) {
+        const g = diffGroupKey(s.properties?.difficulty);
+        if (!g) continue;
+        const slen = s.properties?.len_m ?? (s.geometry?.type === "LineString" ? lineLength(s.geometry.coordinates) : 0);
+        lenByGroup.set(g, (lenByGroup.get(g) || 0) + slen);
+      }
+      const presentGroups = DIFF_GROUP_ORDER.filter((g) => lenByGroup.has(g));
+      if (presentGroups.length > 1) {
+        out.badges = presentGroups.map((g) => DIFF_GROUP_META[g]);
+        const compStr = presentGroups.map((g) => `${DIFF_GROUP_META[g].label} ${fmtDist(lenByGroup.get(g))}`).join(" + ");
+        out.parts.push(`混合难度：${compStr}`);
+      } else {
+        out.badges = [{ cls: d.cls, label: d.label }];
+      }
+
       if (segs.length > 1) {
         let totalLen = 0, top = -Infinity, bot = Infinity, maxDeg = 0;
         for (const s of segs) {
@@ -1487,6 +1517,7 @@
     } else if (kind === "lift") {
       out.badgeCls = "lift";
       out.badge = "🚡 LIFT";
+      out.badges = [{ cls: "lift", label: "🚡 LIFT" }];
       out.title = p.name || "未命名缆车";
       out.parts.push(AERIALWAY[p.aerialway] || p.aerialway);
       const len = lineLength(f.geometry.coordinates);
@@ -1500,12 +1531,14 @@
       const t = PIN_TYPES[p.type] || PIN_TYPES.custom;
       out.badgeCls = `pin-${p.type || "custom"}`;
       out.badge = `${t.emoji} ${t.label}`;
+      out.badges = [{ cls: out.badgeCls, label: out.badge }];
       out.title = p.name;
       if (p.created) out.parts.push(`添加于 ${new Date(p.created).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`);
       if (p.ele != null) out.parts.push(`海拔 ${fmtAlt(p.ele)}`);
     } else {
       out.badgeCls = `cat-${p.category || "viewpoint"}`;
       out.badge = POI_CAT[p.category] || p.category;
+      out.badges = [{ cls: out.badgeCls, label: out.badge }];
       out.title = p.name || POI_CAT[p.category] || "地标";
       if (p.ele_m != null) out.parts.push(`海拔 ${fmtAlt(p.ele_m)}`);
     }
@@ -1515,9 +1548,8 @@
   function showFeature(f, kind) {
     state.selected = { f, kind };
     const d = describeFeature(f, kind);
-    const badge = $("feature-badge");
-    badge.className = `diff-pill ${d.badgeCls}`;
-    badge.textContent = d.badge;
+    const badgesEl = $("feature-badges");
+    badgesEl.innerHTML = d.badges.map((b) => `<span class="diff-pill ${esc(b.cls)}">${esc(b.label)}</span>`).join("");
     $("feature-title").textContent = d.title;
 
     const anchor = groupAnchor(f, kind);
@@ -1618,7 +1650,9 @@
     const t = b.d > a.d ? (d - a.d) / (b.d - a.d) : 0;
     const ele = a.ele + (b.ele - a.ele) * t;
     const deg = t < 0.5 ? a.deg : b.deg;
-    const color = prof.slopeColor(deg);
+    const diff = t < 0.5 ? a.diff : b.diff;
+    const color = prof.slopeColor(deg, diff);
+    const dSym = (DIFF[diff] || DIFF.unknown).sym;
 
     const x = prof.xOf(d).toFixed(1);
     const y = prof.yOf(ele).toFixed(1);
@@ -1638,7 +1672,7 @@
     const readout = $("prof-center-label");
     if (readout) {
       readout.className = "prof-scrub-tag";
-      readout.textContent = `📍 ${fmtDist(d)} · ${fmtAlt(ele)} · ${Math.round(deg)}°`;
+      readout.textContent = `📍 ${fmtDist(d)} · ${fmtAlt(ele)} · ${dSym ? dSym + " " : ""}${Math.round(deg)}°`;
     }
     const lngLat = prof.coordAt(d);
     if (lngLat) {
@@ -1700,7 +1734,7 @@
       for (let i = 0; i < arr.length; i++) {
         const d = totalLen + (segLen * i) / (arr.length - 1);
         if (pts.length && Math.abs(d - pts[pts.length - 1].d) < 5) continue;
-        pts.push({ d, ele: arr[i][0], deg: arr[i][1] });
+        pts.push({ d, ele: arr[i][0], deg: arr[i][1], diff: sp.difficulty || "unknown" });
       }
       totalLen += segLen;
     }
@@ -1715,9 +1749,9 @@
 
     const [t1, t2, t3] = normalizeSlopeRange(settings.slopeRange);
     const pal = PAL[resolvedTheme()];
-    const diff = f.properties.difficulty;
-    const baseColor = diff === "novice" || diff === "easy" ? pal.easy : diff === "intermediate" ? pal.inter : diff === "advanced" ? pal.adv : diff === "expert" ? pal.exp : pal.unk;
-    const slopeColor = (deg) => (deg >= t3 ? "#dc2626" : deg >= t2 ? "#f97316" : deg >= t1 ? "#eab308" : baseColor);
+    const diffColorOf = (df) => (df === "novice" || df === "easy" ? pal.easy : df === "intermediate" ? pal.inter : df === "advanced" ? pal.adv : df === "expert" ? pal.exp : pal.unk);
+    const baseColor = diffColorOf(f.properties.difficulty);
+    const slopeColor = (deg, df) => (deg >= t3 ? "#dc2626" : deg >= t2 ? "#f97316" : deg >= t1 ? "#eab308" : diffColorOf(df || f.properties.difficulty));
 
     let peak = pts[0];
     for (const p of pts) if (p.deg > peak.deg) peak = p;
@@ -1728,7 +1762,7 @@
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i], b = pts[i + 1];
       const segDeg = Math.max(a.deg, b.deg);
-      lines.push(`<line x1="${xOf(a.d).toFixed(1)}" y1="${yOf(a.ele).toFixed(1)}" x2="${xOf(b.d).toFixed(1)}" y2="${yOf(b.ele).toFixed(1)}" stroke="${slopeColor(segDeg)}" stroke-width="3" stroke-linecap="round"/>`);
+      lines.push(`<line x1="${xOf(a.d).toFixed(1)}" y1="${yOf(a.ele).toFixed(1)}" x2="${xOf(b.d).toFixed(1)}" y2="${yOf(b.ele).toFixed(1)}" stroke="${slopeColor(segDeg, a.diff)}" stroke-width="3" stroke-linecap="round"/>`);
     }
     const px = xOf(peak.d).toFixed(1);
     const py = yOf(peak.ele).toFixed(1);
@@ -1739,7 +1773,7 @@
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
         <path d="${areaPath}" fill="${baseColor}" fill-opacity="0.13"/>
         ${lines.join("")}
-        <circle cx="${px}" cy="${py}" r="3.6" fill="${slopeColor(peak.deg)}" stroke="#fff" stroke-width="1.5"/>
+        <circle cx="${px}" cy="${py}" r="3.6" fill="${slopeColor(peak.deg, peak.diff)}" stroke="#fff" stroke-width="1.5"/>
         <line id="prof-scrub-line" class="hidden" x1="0" y1="2" x2="0" y2="${H}" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="3,2"/>
         <circle id="prof-scrub-dot" class="hidden" cx="0" cy="0" r="5" fill="#2563eb" stroke="#fff" stroke-width="2"/>
       </svg>

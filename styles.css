@@ -258,10 +258,10 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 .north-n { font-size: 15px; font-weight: 800; color: var(--danger); line-height: 1; }
 @keyframes blink { 50% { opacity: 0.35; } }
 
-/* ---------- Bottom dock ---------- */
+/* ---------- Bottom dock (iPhone concentric large-radius adaptation) ---------- */
 .bottom-dock {
-  position: absolute; left: 10px; right: 10px; bottom: calc(var(--safe-bottom) + 8px); z-index: 20;
-  display: flex; flex-direction: column; gap: 7px; pointer-events: none;
+  position: absolute; left: 12px; right: 12px; bottom: max(10px, calc(var(--safe-bottom) - 18px)); z-index: 20;
+  display: flex; flex-direction: column; gap: 8px; pointer-events: none;
 }
 .bottom-dock > * { pointer-events: auto; }
 
@@ -287,7 +287,7 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 
 .guide-bar {
   display: flex; align-items: center; gap: 12px;
-  background: #0f2744; color: #fff; border-radius: var(--radius); padding: 10px 12px; box-shadow: var(--shadow);
+  background: #0f2744; color: #fff; border-radius: 28px; padding: 11px 16px; box-shadow: var(--shadow);
 }
 .guide-arrow {
   width: 40px; height: 40px; flex-shrink: 0; border-radius: 50%; background: #f59e0b; color: #0f2744;
@@ -299,15 +299,16 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 .guide-bar .icon-btn { color: #cbd5e1; }
 
 .feature-card {
-  background: var(--surface-strong); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 11px 13px; box-shadow: var(--shadow);
+  background: var(--surface-strong); border: 1px solid var(--border); border-radius: 28px;
+  padding: 13px 16px 14px; box-shadow: var(--shadow);
 }
 .feature-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.feature-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.feature-title-wrap h2 { margin: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feature-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap; }
+.feature-badges { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.feature-title-wrap h2 { margin: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .feature-meta { margin: 5px 0 8px; font-size: 13px; color: var(--muted); line-height: 1.4; }
 .mini-btn {
-  flex: 1 1 auto; border: 1px solid var(--border); background: var(--surface-2); border-radius: 10px;
+  flex: 1 1 auto; border: 1px solid var(--border); background: var(--surface-2); border-radius: 14px;
   padding: 8px 6px; font-size: 12.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
 }
 .mini-btn.accent { background: var(--brand); color: #fff; border-color: var(--brand); }
@@ -321,9 +322,9 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 :root[data-theme="dark"] .diff-pill.black { background: #e2e8f0; color: #0f172a; }
 
 .telemetry-bar {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 8px;
-  background: var(--surface); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 12px; box-shadow: var(--shadow);
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 10px;
+  background: var(--surface); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border); border-radius: 28px; padding: 11px 16px 12px; box-shadow: var(--shadow);
 }
 .metric { display: flex; flex-direction: column; min-width: 0; }
 .metric-label { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted); }
@@ -351,7 +352,7 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 
 /* ---------- Dialogs / sheets ---------- */
 .sheet {
-  width: min(94vw, 460px); max-height: 82dvh; border: none; border-radius: 18px; padding: 0;
+  width: min(94vw, 460px); max-height: 82dvh; border: none; border-radius: 26px; padding: 0;
   background: var(--surface-strong); color: var(--text); box-shadow: 0 24px 60px rgba(0,0,0,0.4);
   overflow: hidden;
 }
@@ -484,8 +485,8 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 
 /* Offline Route Bar (bottom dock) */
 .route-bar {
-  background: var(--surface-strong); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 10px 12px; box-shadow: var(--shadow);
+  background: var(--surface-strong); border: 1px solid var(--border); border-radius: 28px;
+  padding: 12px 16px 13px; box-shadow: var(--shadow);
 }
 .route-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .route-title-wrap { display: flex; flex-direction: column; min-width: 0; }
