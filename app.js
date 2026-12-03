@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.5.1";
+  const APP_VERSION = "3.5.2";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2044,9 +2044,15 @@
     btn.setAttribute("aria-label", { off: "开启定位", free: "回到当前位置", follow: "跟随中（正北朝上），点击切换为方向跟随", heading: "方向跟随中，点击切换为正北朝上" }[mode]);
   }
 
+  let gpsPausedForBg = false;
+  let compassPausedForBg = false;
+  let lastAccDraw = null;
+  let lastWherePos = null;
+
   function startGps() {
     if (state.watchId !== null) return;
     if (!("geolocation" in navigator)) { toast("此设备不支持定位"); return; }
+    gpsPausedForBg = false;
     $("val-acc").textContent = "搜星中...";
     $("val-gps-state").textContent = "高精度 GPS";
     state.watchId = navigator.geolocation.watchPosition(onPosition, onGpsError, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
@@ -2056,6 +2062,10 @@
   function stopGps() {
     if (state.watchId !== null) navigator.geolocation.clearWatch(state.watchId);
     state.watchId = null;
+    gpsPausedForBg = false;
+    compassPausedForBg = false;
+    lastAccDraw = null;
+    lastWherePos = null;
     state.follow = false;
     state.headingUp = false;
     stopCompass();
@@ -2128,9 +2138,17 @@
       switchResort(r.id, { fly: false, silent: true, center: [p.lng, p.lat] });
     }
     const zoom = fly ? Math.max(map.getZoom(), 14.8) : map.getZoom();
-    const opts = { center: lookAheadCenter(p, zoom) };
+    const targetCenter = lookAheadCenter(p, zoom);
+    const opts = { center: targetCenter };
     if (fly) opts.zoom = zoom;
     if (state.headingUp && state.heading != null) opts.bearing = state.heading;
+    if (!fly) {
+      // Stationary deadzone: avoid launching 500ms 60fps WebGL easeTo animations every second on GPS jitter
+      const cur = map.getCenter();
+      const distM = haversine(cur.lng, cur.lat, targetCenter[0], targetCenter[1]);
+      const bearingDiff = opts.bearing != null ? Math.abs(((opts.bearing - map.getBearing() + 540) % 360) - 180) : 0;
+      if (distM < 3 && bearingDiff < 3) return;
+    }
     fly ? map.flyTo({ ...opts, duration: 700 }) : map.easeTo({ ...opts, duration: 500 });
   }
 
@@ -2333,7 +2351,11 @@
     state.pos = p;
 
     ensureMarker(p.lng, p.lat);
-    map.getSource("accuracy").setData(circlePolygon(p.lng, p.lat, Math.min(p.acc, 300)));
+    const accR = Math.min(p.acc, 300);
+    if (!lastAccDraw || haversine(lastAccDraw.lng, lastAccDraw.lat, p.lng, p.lat) >= 3 || Math.abs(accR - lastAccDraw.acc) >= 2) {
+      lastAccDraw = { lng: p.lng, lat: p.lat, acc: accR };
+      map.getSource("accuracy").setData(circlePolygon(p.lng, p.lat, accR, 32));
+    }
 
     $("val-alt").textContent = fmtAlt(p.alt);
     $("val-alt-sub").textContent = p.alt == null ? "等待海拔" : fmtAltSecondary(p.alt);
@@ -2396,9 +2418,11 @@
     return best;
   }
 
-  function updateWhere() {
+  function updateWhere(force = false) {
     const p = state.pos;
     if (!p) return;
+    if (!force && lastWherePos && haversine(lastWherePos.lng, lastWherePos.lat, p.lng, p.lat) < 3) return;
+    lastWherePos = { lng: p.lng, lat: p.lat };
     const hit = locateOnMountain(p.lng, p.lat);
     let text;
     if (hit && hit.kind === "lift") {
@@ -2524,12 +2548,16 @@
   }
   $("guide-close").addEventListener("click", clearTarget);
 
+  let lastTargetLineKey = "";
   function updateGuide() {
     const t = state.target;
     const bar = $("guide-bar");
     if (!t) {
       bar.classList.add("hidden");
-      if (mapReady) map.getSource("target").setData({ type: "FeatureCollection", features: [] });
+      if (mapReady && lastTargetLineKey) {
+        lastTargetLineKey = "";
+        map.getSource("target").setData({ type: "FeatureCollection", features: [] });
+      }
       return;
     }
     bar.classList.remove("hidden");
@@ -2549,10 +2577,15 @@
     if (t.ele != null && p.alt != null) parts.push(`高差 ${fmtDelta(t.ele - p.alt)}`);
     if (!useHeading) parts.push("箭头相对地图");
     $("guide-sub").textContent = parts.join(" · ");
-    map.getSource("target").setData({
-      type: "FeatureCollection",
-      features: [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [[p.lng, p.lat], [t.lng, t.lat]] } }]
-    });
+    // Only re-upload GeoJSON line when GPS or target coords actually change (never on 10Hz compass rotation)
+    const key = `${p.lng.toFixed(5)},${p.lat.toFixed(5)}:${t.lng.toFixed(5)},${t.lat.toFixed(5)}`;
+    if (mapReady && key !== lastTargetLineKey) {
+      lastTargetLineKey = key;
+      map.getSource("target").setData({
+        type: "FeatureCollection",
+        features: [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: [[p.lng, p.lat], [t.lng, t.lat]] } }]
+      });
+    }
   }
 
   // ---------------------------------------------------------------- pins
@@ -3181,6 +3214,7 @@
     tr.activeMs += Date.now() - state.recStart;
     if (tr.run.down >= 60) { tr.stats.runs += 1; tr.run.down = 0; }
     state.recording = false;
+    updateTrackSource();
     updateWakeLock();
     updateTrackUI();
     persistTrack(true);
@@ -3219,24 +3253,37 @@
     }
     if (p.speed != null && p.acc < 20 && p.speed < 40) tr.stats.maxSpd = Math.max(tr.stats.maxSpd, p.speed);
     seg.push([+p.lng.toFixed(6), +p.lat.toFixed(6), alt != null ? +alt.toFixed(1) : null, p.t, p.speed != null ? +p.speed.toFixed(2) : null]);
-    updateTrackSource();
+    scheduleTrackSourceUpdate();
     updateTrackUI();
     persistTrack(false);
   }
 
   function persistTrack(force) {
-    if (force || Date.now() - state.lastPersist > 15000) {
+    if (force || Date.now() - state.lastPersist > 30000) {
       state.lastPersist = Date.now();
       store.set("track", state.track);
     }
   }
 
+  let lastTrackDraw = 0;
+  let trackDrawTimer = null;
   function updateTrackSource() {
+    if (trackDrawTimer) { clearTimeout(trackDrawTimer); trackDrawTimer = null; }
     if (!mapReady) return;
+    lastTrackDraw = Date.now();
     const feats = state.track.segments.filter((s) => s.length > 1).map((s) => ({
       type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: s.map((pt) => [pt[0], pt[1]]) }
     }));
     map.getSource("track").setData({ type: "FeatureCollection", features: feats });
+  }
+  function scheduleTrackSourceUpdate() {
+    if (!mapReady || document.hidden) return;
+    const elapsed = Date.now() - lastTrackDraw;
+    if (elapsed >= 3500) {
+      updateTrackSource();
+    } else if (!trackDrawTimer) {
+      trackDrawTimer = setTimeout(updateTrackSource, 3500 - elapsed);
+    }
   }
 
   function trackDuration() {
@@ -3289,9 +3336,9 @@
   $("track-export").addEventListener("click", exportTrack);
   $("export-track-btn").addEventListener("click", exportTrack);
 
-  setInterval(() => { if (state.recording) updateTrackUI(); }, 30000);
+  setInterval(() => { if (state.recording && !document.hidden) updateTrackUI(); }, 30000);
 
-  // ---------------------------------------------------------------- wake lock
+  // ---------------------------------------------------------------- wake lock & background power save
   async function updateWakeLock() {
     const want = settings.wakeLock || state.recording;
     if (!("wakeLock" in navigator)) return;
@@ -3307,6 +3354,18 @@
   }
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
+      if (gpsPausedForBg) {
+        gpsPausedForBg = false;
+        startGps();
+      }
+      if (compassPausedForBg) {
+        compassPausedForBg = false;
+        if (!state.compass && "DeviceOrientationEvent" in window) {
+          window.addEventListener(orientationEvent, onOrientation, true);
+          state.compass = true;
+        }
+      }
+      if (state.recording) updateTrackSource();
       updateWakeLock();
       updateSun();
       syncViewport();
@@ -3314,8 +3373,20 @@
       setTimeout(() => syncViewport(), 450);
     } else {
       persistTrack(true);
+      // Pause sensors & non-recording GPS while screen is locked/backgrounded to save mountain battery
+      if (state.compass) {
+        window.removeEventListener(orientationEvent, onOrientation, true);
+        state.compass = false;
+        compassPausedForBg = true;
+      }
+      if (state.watchId !== null && !state.recording) {
+        navigator.geolocation.clearWatch(state.watchId);
+        state.watchId = null;
+        gpsPausedForBg = true;
+      }
     }
   });
+  window.addEventListener("pagehide", () => persistTrack(true));
 
   // ---------------------------------------------------------------- SOS
   function fillSos() {
@@ -3620,7 +3691,7 @@
       $("val-alt-sub").textContent = fmtAltSecondary(state.pos.alt);
       $("val-speed").textContent = state.pos.speed != null ? fmtSpeed(state.pos.speed) : "--";
     }
-    updateWhere();
+    updateWhere(true);
     updateGuide();
     updateTrackUI();
     if (state.activeRoute?.res?.ok) $("route-summary").textContent = formatRouteSummary(state.activeRoute.res, state.activeRoute);
@@ -4025,7 +4096,7 @@
       await navigator.serviceWorker.ready;
       setTimeout(updateCacheStats, 800);
       setTimeout(maybeOfferPack, 1500);
-      setInterval(() => reg.update().catch(() => {}), 30 * 60 * 1000);
+      setInterval(() => { if (navigator.onLine && !document.hidden) reg.update().catch(() => {}); }, 30 * 60 * 1000);
     } catch (err) {
       console.warn("SW registration failed", err);
       $("offline-label").textContent = "需 HTTPS";
@@ -4102,6 +4173,7 @@
       minZoom: 10.5,
       maxZoom: 18,
       maxBounds: resortMaxBounds(r),
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
       attributionControl: false,
       dragRotate: true,
       pitchWithRotate: false,
@@ -4281,7 +4353,7 @@
     renderZoneChips();
     updateSun();
     checkLastLiftReminder();
-    setInterval(() => { updateSun(); checkLastLiftReminder(); }, 60000);
+    setInterval(() => { if (!document.hidden) { updateSun(); checkLastLiftReminder(); } }, 60000);
     syncSettingsUI();
     syncFilterUI();
     updateTrackUI();
