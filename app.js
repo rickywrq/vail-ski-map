@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.3.4";
+  const APP_VERSION = "3.4.0";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -52,10 +52,14 @@
       lightOpacity: 0.88, darkOpacity: 0.78, darkBright: 0.85, kbPerTile: 18
     }
   };
+  const DEM_CACHE = "skimap-tiles-dem";
+  const DEM_TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+  const DEM_MIN_Z = 11;
+  const DEM_MAX_Z = 13;
   const ALL_DIFFS = ["green", "blue", "black", "double-black"];
   const storedSettings = store.get("settings", {});
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "std", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false },
+    { theme: "auto", units: "imperial", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "std", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false, terrain3d: false },
     storedSettings
   );
   if (!settings.basemap) settings.basemap = settings.topo ? "usgs" : "none";
@@ -276,6 +280,22 @@
     const Jrise = Jtransit - (Jset - Jtransit);
     const fromJ = (j) => new Date((j + 0.5 - J1970) * dayMs);
     return { sunrise: fromJ(Jrise), sunset: fromJ(Jset) };
+  }
+
+  // Solar altitude & azimuth (degrees clockwise from North) for offline sun/aspect guidance
+  function sunPosition(date, lat, lng) {
+    const rad = Math.PI / 180, dayMs = 86400000, J1970 = 2440588, J2000 = 2451545;
+    const d = date.valueOf() / dayMs - 0.5 + J1970 - J2000;
+    const lw = rad * -lng, phi = rad * lat, e = rad * 23.4397;
+    const M = rad * (357.5291 + 0.98560028 * d);
+    const C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M));
+    const L = M + C + rad * 102.9372 + Math.PI;
+    const dec = Math.asin(Math.sin(e) * Math.sin(L));
+    const ra = Math.atan2(Math.sin(L) * Math.cos(e), Math.cos(L));
+    const H = rad * (280.16 + 360.9856235 * d) - lw - ra;
+    const alt = Math.asin(Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H));
+    const azFromSouth = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(phi) - Math.tan(dec) * Math.cos(phi));
+    return { altitudeDeg: (alt * 180) / Math.PI, azimuthDeg: ((azFromSouth * 180) / Math.PI + 180 + 360) % 360 };
   }
 
   // ---------------------------------------------------------------- UI helpers
@@ -837,8 +857,65 @@
     const bm = BASEMAPS[id];
     if (!bm) return;
     map.addSource("basemap-src", { type: "raster", tiles: [bm.tileUrl], tileSize: 256, maxzoom });
-    map.addLayer({ id: "basemap-layer", type: "raster", source: "basemap-src" }, "runs-area");
+    const beforeId = map.getLayer("terrain-hillshade") ? "terrain-hillshade" : "runs-area";
+    map.addLayer({ id: "basemap-layer", type: "raster", source: "basemap-src" }, beforeId);
     applyBasemapPaint();
+  }
+
+  function syncTerrain3dUI() {
+    const on = Boolean(settings.terrain3d);
+    const btn = $("terrain-3d-btn");
+    if (btn) {
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+    const cb = $("set-terrain3d");
+    if (cb) cb.checked = on;
+  }
+
+  function applyTerrain3d(animatePitch = true) {
+    syncTerrain3dUI();
+    if (!mapReady) return;
+    const on = Boolean(settings.terrain3d);
+    const dark = resolvedTheme() === "dark";
+    if (on) {
+      if (!map.getSource("terrain-dem")) {
+        map.addSource("terrain-dem", {
+          type: "raster-dem",
+          tiles: [DEM_TILE_URL],
+          tileSize: 256,
+          encoding: "terrarium",
+          maxzoom: DEM_MAX_Z
+        });
+      }
+      if (!map.getLayer("terrain-hillshade")) {
+        const before = map.getLayer("runs-area") ? "runs-area" : undefined;
+        map.addLayer({
+          id: "terrain-hillshade",
+          type: "hillshade",
+          source: "terrain-dem",
+          paint: {
+            "hillshade-exaggeration": dark ? 0.38 : 0.28,
+            "hillshade-shadow-color": dark ? "#020617" : "#334155",
+            "hillshade-highlight-color": dark ? "#475569" : "#ffffff"
+          }
+        }, before);
+      } else {
+        map.setPaintProperty("terrain-hillshade", "hillshade-exaggeration", dark ? 0.38 : 0.28);
+      }
+      map.setMaxPitch(65);
+      map.touchPitch.enable();
+      try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 }); } catch { /* ignore */ }
+      if (animatePitch && map.getPitch() < 20) {
+        map.easeTo({ pitch: 50, duration: 550 });
+      }
+    } else {
+      try { map.setTerrain(null); } catch { /* ignore */ }
+      if (map.getLayer("terrain-hillshade")) map.removeLayer("terrain-hillshade");
+      if (map.getPitch() > 0) map.easeTo({ pitch: 0, duration: 350 });
+      map.touchPitch.disable();
+      map.setMaxPitch(0);
+    }
   }
 
   // ---------------------------------------------------------------- data
@@ -1233,6 +1310,7 @@
       d.parts.push(`位于 ${state.resortById[f.properties.resort]?.name}`);
     }
     $("feature-meta").textContent = d.parts.join(" · ");
+    renderRunProfile(kind === "run" ? f : null);
 
     $("feature-goto").textContent = kind === "lift" ? "🧭 直线去下站" : kind === "run" ? "🧭 直线去入口" : "🧭 直线";
     $("feature-pin").textContent = kind === "pin" ? "📤 分享" : "📍 标记";
@@ -1256,9 +1334,78 @@
     map.getSource("highlight").setData({ type: "FeatureCollection", features: hl });
   }
 
+  function renderRunProfile(f) {
+    const box = $("feature-profile");
+    if (!box) return;
+    if (!f) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    const segs = getRunGroup(f).filter((s) => Array.isArray(s.properties?.prof) && s.properties.prof.length >= 2);
+    if (!segs.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+
+    // Order multi-segment runs top -> bottom by ele_top so the stitched profile flows downhill
+    segs.sort((a, b) => (b.properties.ele_top ?? -Infinity) - (a.properties.ele_top ?? -Infinity));
+    const pts = [];
+    let totalLen = 0;
+    for (const s of segs) {
+      const sp = s.properties;
+      const segLen = sp.len_m || 100;
+      const arr = sp.prof;
+      for (let i = 0; i < arr.length; i++) {
+        const d = totalLen + (segLen * i) / (arr.length - 1);
+        if (pts.length && Math.abs(d - pts[pts.length - 1].d) < 5) continue;
+        pts.push({ d, ele: arr[i][0], deg: arr[i][1] });
+      }
+      totalLen += segLen;
+    }
+    if (pts.length < 2) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+
+    const minE = Math.min(...pts.map((p) => p.ele));
+    const maxE = Math.max(...pts.map((p) => p.ele));
+    const spanE = Math.max(15, maxE - minE);
+    const W = 320, H = 58, padT = 8, padB = 6, padX = 4;
+    const xOf = (d) => padX + (d / Math.max(1, totalLen)) * (W - padX * 2);
+    const yOf = (e) => padT + (1 - (e - minE) / spanE) * (H - padT - padB);
+
+    const [t1, t2, t3] = normalizeSlopeRange(settings.slopeRange);
+    const pal = PAL[resolvedTheme()];
+    const diff = f.properties.difficulty;
+    const baseColor = diff === "novice" || diff === "easy" ? pal.easy : diff === "intermediate" ? pal.inter : diff === "advanced" ? pal.adv : diff === "expert" ? pal.exp : pal.unk;
+    const slopeColor = (deg) => (deg >= t3 ? "#dc2626" : deg >= t2 ? "#f97316" : deg >= t1 ? "#eab308" : baseColor);
+
+    let peak = pts[0];
+    for (const p of pts) if (p.deg > peak.deg) peak = p;
+
+    const polyPts = pts.map((p) => `${xOf(p.d).toFixed(1)},${yOf(p.ele).toFixed(1)}`).join(" ");
+    const areaPath = `M ${xOf(pts[0].d).toFixed(1)} ${H} L ${polyPts.split(" ").join(" L ")} L ${xOf(pts[pts.length - 1].d).toFixed(1)} ${H} Z`;
+    const lines = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const segDeg = Math.max(a.deg, b.deg);
+      lines.push(`<line x1="${xOf(a.d).toFixed(1)}" y1="${yOf(a.ele).toFixed(1)}" x2="${xOf(b.d).toFixed(1)}" y2="${yOf(b.ele).toFixed(1)}" stroke="${slopeColor(segDeg)}" stroke-width="3" stroke-linecap="round"/>`);
+    }
+    const px = xOf(peak.d).toFixed(1);
+    const py = yOf(peak.ele).toFixed(1);
+    const peakPct = Math.round((peak.d / Math.max(1, totalLen)) * 100);
+    const peakWhere = peakPct <= 25 ? "前段" : peakPct >= 75 ? "后段" : "中段";
+
+    box.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <path d="${areaPath}" fill="${baseColor}" fill-opacity="0.13"/>
+        ${lines.join("")}
+        <circle cx="${px}" cy="${py}" r="4" fill="${slopeColor(peak.deg)}" stroke="#fff" stroke-width="1.5"/>
+      </svg>
+      <div class="prof-meta-row">
+        <span>入口 ${fmtAlt(pts[0].ele)}</span>
+        <span class="prof-peak-tag">最陡 ${peak.deg}°（${peakWhere}）</span>
+        <span>出口 ${fmtAlt(pts[pts.length - 1].ele)}</span>
+      </div>`;
+    box.classList.remove("hidden");
+  }
+
   function hideFeature() {
     state.selected = null;
     $("feature-card").classList.add("hidden");
+    const box = $("feature-profile");
+    if (box) { box.classList.add("hidden"); box.innerHTML = ""; }
     if (mapReady) map.getSource("highlight").setData({ type: "FeatureCollection", features: [] });
   }
 
@@ -2221,6 +2368,215 @@
   });
   $("route-clear-btn").addEventListener("click", () => { clearSkiRoute(); $("nearby-dialog").close(); toast("已清除路线"); });
 
+  // ---------------------------------------------------------------- alpine weather & solar aspect
+  const WMO = {
+    0: ["☀️", "晴朗"], 1: ["🌤️", "晴间少云"], 2: ["⛅", "多云"], 3: ["☁️", "阴天"],
+    45: ["🌫️", "山雾"], 48: ["🌫️", "冻雾"],
+    51: ["🌦️", "小毛雨"], 53: ["🌦️", "毛毛雨"], 55: ["🌧️", "中毛雨"],
+    61: ["🌧️", "小雨"], 63: ["🌧️", "中雨"], 65: ["🌧️", "大雨"],
+    66: ["🧊", "冻雨"], 67: ["🧊", "强冻雨"],
+    71: ["🌨️", "小雪"], 73: ["❄️", "中雪"], 75: ["❄️", "大雪"], 77: ["🌨️", "雪粒"],
+    80: ["🌦️", "阵雨"], 81: ["🌧️", "中阵雨"], 82: ["⛈️", "强阵雨"],
+    85: ["🌨️", "阵雪"], 86: ["❄️", "强阵雪"],
+    95: ["⛈️", "雷暴"], 96: ["⛈️", "雷暴冰雹"], 99: ["⛈️", "强雷暴"]
+  };
+  const fmtTemp = (c) => (c == null || Number.isNaN(c) ? "--" : imperial() ? `${Math.round((c * 9) / 5 + 32)}°F` : `${Math.round(c)}°C`);
+  const fmtWind = (kmh) => (kmh == null || Number.isNaN(kmh) ? "--" : imperial() ? `${Math.round(kmh * 0.621371)} mph` : `${Math.round(kmh)} km/h`);
+  const fmtSnow = (cm) => {
+    if (cm == null || Number.isNaN(cm)) return "--";
+    if (imperial()) {
+      const inch = cm / 2.54;
+      return inch < 0.05 ? '0"' : `${inch < 1 ? inch.toFixed(1) : Math.round(inch)}"`;
+    }
+    return cm < 0.1 ? "0 cm" : `${cm < 3 ? cm.toFixed(1) : Math.round(cm)} cm`;
+  };
+
+  function renderSolarAspectCard(r) {
+    const now = new Date();
+    const pos = sunPosition(now, r.center[1], r.center[0]);
+    const mt = mtHoursMinutes(now);
+    const { sunrise, sunset } = sunTimes(now, r.center[1], r.center[0]);
+    const f = (d) => d.toLocaleTimeString("en-US", { timeZone: r.timezone, hour: "numeric", minute: "2-digit" });
+    const titleEl = $("wx-sun-title");
+    const descEl = $("wx-sun-desc");
+    if (!titleEl || !descEl) return;
+
+    const az = pos.azimuthDeg;
+    const alt = pos.altitudeDeg;
+    const dirCn = DIRS_CN[dirIndex(az)];
+    titleEl.textContent = `☀️ 太阳朝向与雪质参考（${mt.label} MT · 离线可用）`;
+    if (alt <= 0) {
+      descEl.textContent = `当前已日落（日出 ${f(sunrise)} · 日落 ${f(sunset)}）。夜间气温低、雪面易重新结硬，明早首滑优先选压雪道，等日出后再进陡坡或朝南碗状地形。`;
+      return;
+    }
+    let tip;
+    if (az < 145) {
+      tip = `上午太阳在${dirCn}（仰角 ${Math.round(alt)}°）：朝东/东南坡率先晒软；${r.id === "vail" ? "Vail 主山朝北道仍较硬冷，Back Bowls 朝南碗开始回暖" : "Beaver Creek 主体朝北雪质偏冷硬，适合滑压雪快道"}。`;
+    } else if (az < 215) {
+      tip = `正午太阳在${dirCn}（仰角 ${Math.round(alt)}°）：全天光照最强，朝南坡（${r.id === "vail" ? "Back Bowls" : "Rose Bowl / 外围向阳面"}）雪质最软；若气温偏高，下午北坡更容易保持干爽粉雪。`;
+    } else {
+      tip = `下午太阳偏${dirCn}（仰角 ${Math.round(alt)}°）：朝西/西南坡仍有直射阳光，背阴东坡与树林阴影区降温变硬加快，且光线变平（flat light），注意视野和末班缆车时间。`;
+    }
+    descEl.textContent = `${tip}（今日日落 ${f(sunset)}）`;
+  }
+
+  function renderWeatherData(r, payload) {
+    $("wx-resort-title").textContent = `${r.fullName}`;
+    renderSolarAspectCard(r);
+    const wp = r.weather;
+    if (wp) {
+      $("wx-summit-name").textContent = `${wp.summit.name} · ${fmtAlt(wp.summit.ele_m)}`;
+      $("wx-base-name").textContent = `${wp.base.name} · ${fmtAlt(wp.base.ele_m)}`;
+    }
+    const alertEl = $("wx-alert");
+    if (!payload) {
+      $("wx-updated").textContent = navigator.onLine ? "点击右侧「刷新」拉取山顶/山脚实况" : "当前离线且尚无天气缓存（连网刷新一次即可离线查看）";
+      alertEl.classList.add("hidden");
+      ["wx-summit-temp", "wx-base-temp", "wx-snow-24", "wx-snow-48", "wx-freeze"].forEach((id) => ($(id).textContent = "--"));
+      $("wx-summit-meta").textContent = "等待刷新";
+      $("wx-base-meta").textContent = "等待刷新";
+      $("wx-daily").innerHTML = "";
+      return;
+    }
+
+    const agoMin = Math.max(0, Math.round((Date.now() - payload.fetchedAt) / 60000));
+    const when = new Date(payload.fetchedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    $("wx-updated").textContent = `更新于 ${when}（${agoMin < 1 ? "刚刚" : agoMin < 60 ? `${agoMin} 分钟前` : `${Math.round(agoMin / 60)} 小时前`}）${navigator.onLine ? "" : " · 离线缓存"}`;
+
+    const s = payload.summit;
+    const b = payload.base;
+    const sw = WMO[s.code] || ["⛅", "多云"];
+    const bw = WMO[b.code] || ["⛅", "多云"];
+    $("wx-summit-icon").textContent = sw[0];
+    $("wx-summit-temp").textContent = fmtTemp(s.temp);
+    $("wx-summit-meta").textContent = `${sw[1]} · 体感 ${fmtTemp(s.feels)} · 风 ${fmtWind(s.wind)} / 阵风 ${fmtWind(s.gust)}`;
+
+    $("wx-base-icon").textContent = bw[0];
+    $("wx-base-temp").textContent = fmtTemp(b.temp);
+    $("wx-base-meta").textContent = `${bw[1]} · 体感 ${fmtTemp(b.feels)} · 风 ${fmtWind(b.wind)} / 阵风 ${fmtWind(b.gust)}`;
+
+    $("wx-snow-24").textContent = fmtSnow(payload.snow24);
+    $("wx-snow-48").textContent = fmtSnow(payload.snow48);
+    $("wx-freeze").textContent = payload.freezeM != null ? fmtAlt(payload.freezeM) : "--";
+
+    const alerts = [];
+    if (s.gust >= 56) alerts.push(`💨 山顶阵风 ${fmtWind(s.gust)}：高海拔缆车（山顶/碗区）存在防风停运或减速风险`);
+    if (payload.snow24 >= 15) alerts.push(`❄️ 粉雪日提醒：过去 24h 累计新雪 ${fmtSnow(payload.snow24)}`);
+    if (s.feels != null && s.feels <= -18) alerts.push(`🥶 山顶严寒：体感 ${fmtTemp(s.feels)}，注意护脸与电池保暖`);
+    if (alerts.length) {
+      alertEl.textContent = alerts.join(" · ");
+      alertEl.classList.remove("hidden");
+    } else {
+      alertEl.classList.add("hidden");
+    }
+
+    const dayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    $("wx-daily").innerHTML = (payload.daily || []).map((d, i) => {
+      const w = WMO[d.code] || ["⛅", "多云"];
+      const dt = new Date(`${d.date}T12:00:00`);
+      const label = i === 0 ? "今天" : i === 1 ? "明天" : `${d.date.slice(5)} ${dayNames[dt.getDay()]}`;
+      const snowNote = d.snow >= 0.5 ? `新雪 ${fmtSnow(d.snow)}` : w[1];
+      const gustNote = d.gust >= 50 ? ` · 阵风 ${fmtWind(d.gust)}` : "";
+      return `<div class="wx-day-row"><span class="wx-day-name">${esc(label)}</span><span>${w[0]}</span><span class="wx-day-snow">${esc(snowNote + gustNote)}</span><span class="wx-day-temps">${fmtTemp(d.min)} / ${fmtTemp(d.max)}</span></div>`;
+    }).join("");
+  }
+
+  let weatherLoading = false;
+  async function loadWeather(resortId = state.resortId, force = false) {
+    const r = state.resortById[resortId];
+    if (!r || !r.weather) return;
+    const cacheKey = `weather:${resortId}`;
+    const cached = store.get(cacheKey, null);
+    renderWeatherData(r, cached);
+    const fresh = cached && Date.now() - cached.fetchedAt < 25 * 60 * 1000;
+    if ((!force && fresh) || !navigator.onLine || weatherLoading) {
+      if (force && !navigator.onLine) toast("当前离线，已显示上次缓存的雪场天气");
+      return;
+    }
+    weatherLoading = true;
+    const btn = $("wx-refresh-btn");
+    if (btn) { btn.disabled = true; btn.textContent = "刷新中..."; }
+    try {
+      const sPt = r.weather.summit.coords;
+      const bPt = r.weather.base.coords;
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${sPt[1]},${bPt[1]}&longitude=${sPt[0]},${bPt[0]}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_gusts_10m,snowfall&hourly=snowfall,freezing_level_height&daily=weather_code,temperature_2m_max,temperature_2m_min,snowfall_sum,wind_gusts_10m_max&past_days=2&forecast_days=4&timezone=America%2FDenver`;
+      const resp = await fetch(url, { cache: "no-store" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const arr = await resp.json();
+      const sd = Array.isArray(arr) ? arr[0] : arr;
+      const bd = Array.isArray(arr) ? arr[1] || arr[0] : arr;
+
+      // Sum past 24h & 48h hourly snowfall up to current local hour
+      const times = sd.hourly?.time || [];
+      const snows = sd.hourly?.snowfall || [];
+      const freezes = sd.hourly?.freezing_level_height || [];
+      const curTime = sd.current?.time || "";
+      let curIdx = times.findIndex((t) => t === curTime.slice(0, 13) + ":00");
+      if (curIdx < 0) curIdx = Math.min(times.length - 1, 48);
+      const sumRange = (hrs) => {
+        let tot = 0;
+        for (let i = Math.max(0, curIdx - hrs + 1); i <= curIdx; i++) tot += Number(snows[i] || 0);
+        return tot;
+      };
+      const freezeM = freezes[curIdx] != null ? Number(freezes[curIdx]) : null;
+
+      // Keep today + next 3 days from daily (skip past_days=2)
+      const dTimes = sd.daily?.time || [];
+      const todayStr = mtDateStr();
+      let startD = dTimes.findIndex((t) => t >= todayStr);
+      if (startD < 0) startD = Math.max(0, dTimes.length - 4);
+      const daily = [];
+      for (let i = startD; i < Math.min(dTimes.length, startD + 4); i++) {
+        daily.push({
+          date: dTimes[i],
+          code: sd.daily.weather_code?.[i],
+          max: sd.daily.temperature_2m_max?.[i],
+          min: sd.daily.temperature_2m_min?.[i],
+          snow: Number(sd.daily.snowfall_sum?.[i] || 0),
+          gust: Number(sd.daily.wind_gusts_10m_max?.[i] || 0)
+        });
+      }
+
+      const payload = {
+        fetchedAt: Date.now(),
+        snow24: sumRange(24),
+        snow48: sumRange(48),
+        freezeM,
+        summit: {
+          temp: sd.current?.temperature_2m,
+          feels: sd.current?.apparent_temperature,
+          code: sd.current?.weather_code,
+          wind: sd.current?.wind_speed_10m,
+          gust: sd.current?.wind_gusts_10m
+        },
+        base: {
+          temp: bd.current?.temperature_2m,
+          feels: bd.current?.apparent_temperature,
+          code: bd.current?.weather_code,
+          wind: bd.current?.wind_speed_10m,
+          gust: bd.current?.wind_gusts_10m
+        },
+        daily
+      };
+      store.set(cacheKey, payload);
+      if (state.resortId === resortId) renderWeatherData(r, payload);
+      if (force) toast(`❄️ ${r.name} 天气已刷新并缓存离线`);
+    } catch {
+      if (force) toast("天气刷新失败，请稍后重试");
+    } finally {
+      weatherLoading = false;
+      if (btn) { btn.disabled = false; btn.textContent = "🔄 刷新"; }
+    }
+  }
+
+  $("wx-refresh-btn").addEventListener("click", () => loadWeather(state.resortId, true));
+  $("open-weather-btn").addEventListener("click", () => {
+    $("info-dialog").close();
+    state.nearbyTab = "weather";
+    renderNearby();
+    $("nearby-dialog").showModal();
+  });
+
   // ---------------------------------------------------------------- nearby sheet
   function renderNearby() {
     const tab = state.nearbyTab;
@@ -2228,6 +2584,7 @@
     const list = $("nearby-list");
     const trackPanel = $("track-panel");
     const routePanel = $("route-panel");
+    const weatherPanel = $("weather-panel");
     const o = originPoint();
     const rid = state.resortId;
     $("nearby-origin").textContent = `${currentResort().name} · 距离从：${o.label}`;
@@ -2235,9 +2592,11 @@
     $("nearby-origin").classList.toggle("hidden", !isList);
     trackPanel.classList.toggle("hidden", tab !== "track");
     routePanel.classList.toggle("hidden", tab !== "route");
+    weatherPanel.classList.toggle("hidden", tab !== "weather");
     list.classList.toggle("hidden", !isList);
     if (tab === "track") { renderTrackStats(); renderSkiedList(); return; }
     if (tab === "route") { renderRoutePanel(); return; }
+    if (tab === "weather") { loadWeather(rid, false); return; }
 
     const distRow = (lng, lat) => {
       const d = haversine(o.lng, o.lat, lng, lat);
@@ -2696,6 +3055,7 @@
     document.querySelectorAll('#units-seg input').forEach((i) => (i.checked = i.value === settings.units));
     document.querySelectorAll('#basemap-seg input').forEach((i) => (i.checked = i.value === settings.basemap));
     document.querySelectorAll('#quality-seg input').forEach((i) => (i.checked = i.value === settings.tileQuality));
+    $("set-terrain3d").checked = Boolean(settings.terrain3d);
     $("set-pois").checked = settings.showPois;
     $("set-arrows").checked = settings.arrows;
     $("set-slope").checked = settings.slope;
@@ -2716,6 +3076,14 @@
     updatePoiLabelField();
     refreshUnitsUI();
   }));
+  function toggleTerrain3d(nextVal) {
+    settings.terrain3d = typeof nextVal === "boolean" ? nextVal : !settings.terrain3d;
+    saveSettings();
+    applyTerrain3d(true);
+    toast(settings.terrain3d ? "⛰️ 已开启 3D 地形视角（双指可上下倾斜）" : "已切回平面 2D 视角");
+  }
+  $("terrain-3d-btn").addEventListener("click", () => toggleTerrain3d());
+  $("set-terrain3d").addEventListener("change", (e) => toggleTerrain3d(e.target.checked));
   $("set-pois").addEventListener("change", (e) => { settings.showPois = e.target.checked; saveSettings(); applyPoiVisibility(); });
   $("set-arrows").addEventListener("change", (e) => {
     settings.arrows = e.target.checked;
@@ -2785,6 +3153,7 @@
     updateGuide();
     updateTrackUI();
     if (state.selected) showFeature(state.selected.f, state.selected.kind);
+    if ($("nearby-dialog").open && state.nearbyTab === "weather") renderWeatherData(currentResort(), store.get(`weather:${state.resortId}`, null));
   }
 
   $("offline-btn").addEventListener("click", async () => {
@@ -2841,6 +3210,65 @@
 
   const lng2x = (lng, z) => Math.floor(((lng + 180) / 360) * 2 ** z);
   const lat2y = (lat, z) => Math.floor(((1 - Math.log(Math.tan(toRad(lat)) + 1 / Math.cos(toRad(lat))) / Math.PI) / 2) * 2 ** z);
+
+  function allDemTileUrls() {
+    const set = new Set();
+    for (const r of state.resorts) {
+      const [w, s, e, n] = r.bbox;
+      for (let z = DEM_MIN_Z; z <= DEM_MAX_Z; z++) {
+        for (let x = lng2x(w, z); x <= lng2x(e, z); x++) {
+          for (let y = lat2y(n, z); y <= lat2y(s, z); y++) {
+            set.add(DEM_TILE_URL.replace("{z}", z).replace("{x}", x).replace("{y}", y));
+          }
+        }
+      }
+    }
+    return [...set];
+  }
+
+  let demRunning = false;
+  async function downloadDemPack() {
+    if (demRunning) return;
+    if (!navigator.onLine) { toast("当前离线，连上 Wi-Fi 后再缓存 3D 地形"); return; }
+    if (!("caches" in window)) { toast("当前环境不支持离线缓存"); return; }
+    demRunning = true;
+    const btn = $("dem-cache-btn");
+    btn.disabled = true;
+    try {
+      const urls = allDemTileUrls();
+      const cache = await caches.open(DEM_CACHE);
+      const todo = [];
+      for (const u of urls) if (!(await cache.match(u))) todo.push(u);
+      if (!todo.length) {
+        toast(`✅ 3D 地形包已全部缓存（${urls.length} 张，飞行模式可用）`, 3200);
+      } else {
+        let done = 0, failed = 0;
+        const total = todo.length;
+        btn.textContent = `缓存 3D 0/${total}...`;
+        const worker = async () => {
+          while (todo.length) {
+            const url = todo.shift();
+            const resp = await fetchTileWithRetry(url, 2);
+            if (resp) {
+              try { if (!(await cache.match(url))) await cache.put(url, resp); } catch { if (!(await cache.match(url))) failed++; }
+            } else failed++;
+            done++;
+            btn.textContent = `缓存 3D ${done}/${total}...`;
+          }
+        };
+        await Promise.all(Array.from({ length: 4 }, () => worker()));
+        toast(failed ? `⚠️ 3D 地形已缓存 ${urls.length - failed}/${urls.length} 张` : `✅ 3D 地形已全部离线就绪（${urls.length} 张）`, 3500);
+      }
+    } catch {
+      toast("❌ 3D 地形缓存失败，请稍后重试");
+    } finally {
+      demRunning = false;
+      btn.disabled = false;
+      btn.textContent = "⛰️ 缓存 3D 地形 (~5 MB)";
+      updateCacheStats();
+    }
+  }
+  $("dem-cache-btn").addEventListener("click", downloadDemPack);
 
   // One-tap offline pack: app shell + latest trail data + selected basemap tiles (std z11-15 or hd z11-16)
   const TOPO_MIN_Z = 11;
@@ -3263,6 +3691,7 @@
       applyFilter();
       applyOverlayToggles();
       applyBasemap();
+      applyTerrain3d(false);
       applyPoiVisibility();
       updatePoiLabelField();
       updateZoomButtons();

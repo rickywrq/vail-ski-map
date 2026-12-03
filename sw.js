@@ -3,13 +3,14 @@
  * - Ski data (data/*.json): stale-while-revalidate, network-first when the page asks with cache:"no-store"
  * - Topo tiles: cache-first, persisted across versions
  */
-const VERSION = "3.3.4";
+const VERSION = "3.4.0";
 const SHELL_CACHE = `skimap-shell-${VERSION}`;
 const DATA_CACHE = "skimap-data";
 const TILE_CACHES = [
   "skimap-tiles-usgs",
   "skimap-tiles-esri-topo",
-  "skimap-tiles-satellite"
+  "skimap-tiles-satellite",
+  "skimap-tiles-dem"
 ];
 const RESORTS = ["vail", "beavercreek"];
 
@@ -69,11 +70,12 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
-  // Raster basemap tiles (USGS Topo, Esri World Topo, Esri World Imagery): cache-first, safe await cache.put
+  // Raster basemap & 3D DEM tiles (USGS Topo, Esri World Topo, Esri World Imagery, AWS Terrarium DEM): cache-first
   let tileCacheName = null;
   if (url.hostname.endsWith("nationalmap.gov")) tileCacheName = "skimap-tiles-usgs";
   else if (url.hostname.endsWith("arcgisonline.com") && url.pathname.includes("/World_Topo_Map/")) tileCacheName = "skimap-tiles-esri-topo";
   else if (url.hostname.endsWith("arcgisonline.com") && url.pathname.includes("/World_Imagery/")) tileCacheName = "skimap-tiles-satellite";
+  else if (url.hostname === "s3.amazonaws.com" && url.pathname.startsWith("/elevation-tiles-prod/terrarium/")) tileCacheName = "skimap-tiles-dem";
 
   if (tileCacheName) {
     event.respondWith((async () => {

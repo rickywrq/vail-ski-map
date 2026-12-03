@@ -165,6 +165,20 @@ def enrich_run(f: dict, dem: DEM, steep_out: list) -> None:
             piece_deg[i] = math.degrees(math.atan2(abs(elev[j0] - elev[j1]), d))
     p["max_deg"] = round(max(piece_deg), 1) if length >= WINDOW_M * 0.6 else p["avg_deg"]
 
+    # Compact elevation + peak-slope profile along the run for the detail-card chart: [[ele_m, deg], ...]
+    if n >= 2 and length >= 40:
+        k = min(20, max(6, round(length / 55)))
+        prof: list[list[int]] = []
+        for idx_k in range(k):
+            lo = round(idx_k * (n - 1) / k)
+            hi = round((idx_k + 1) * (n - 1) / k)
+            if idx_k == k - 1:
+                hi = n - 1
+            sample_i = round(idx_k * (n - 1) / (k - 1))
+            seg_max_deg = max(piece_deg[lo : max(lo + 1, hi + 1)]) if length >= WINDOW_M * 0.6 else p["avg_deg"]
+            prof.append([round(elev[sample_i]), round(seg_max_deg)])
+        p["prof"] = prof
+
     # Smooth piece_deg slightly (median of 3) & step every 20 m for clean, compact, flicker-free slope segments
     smooth = [
         sorted(piece_deg[max(0, i - 1) : min(n, i + 2)])[len(piece_deg[max(0, i - 1) : min(n, i + 2)]) // 2]

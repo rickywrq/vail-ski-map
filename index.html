@@ -100,6 +100,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V12M12 12L6 4M12 12l6-8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
       <span>近景</span>
     </button>
+    <button id="terrain-3d-btn" type="button" aria-pressed="false" aria-label="切换 3D 地形视角">
+      <span class="btn-3d-txt">3D</span>
+      <span>地形</span>
+    </button>
   </div>
 
   <!-- ============ Right Floating Controls ============ -->
@@ -180,6 +184,7 @@
         <button id="feature-close" class="icon-btn" type="button" aria-label="关闭详情">✕</button>
       </div>
       <p id="feature-meta" class="feature-meta"></p>
+      <div id="feature-profile" class="feature-profile hidden" aria-label="雪道海拔与坡度剖面图"></div>
       <div class="feature-actions">
         <button id="feature-route" class="mini-btn accent" type="button">🗺 滑行路线</button>
         <button id="feature-goto" class="mini-btn" type="button">🧭 直线</button>
@@ -248,6 +253,7 @@
       <div class="tabs" role="tablist">
         <button role="tab" class="tab active" data-tab="lifts" type="button">🚡 缆车</button>
         <button role="tab" class="tab" data-tab="food" type="button">🍽 设施</button>
+        <button role="tab" class="tab" data-tab="weather" type="button">❄️ 天气</button>
         <button role="tab" class="tab" data-tab="route" type="button">🗺 路线</button>
         <button role="tab" class="tab" data-tab="pins" type="button">📍 标记</button>
         <button role="tab" class="tab" data-tab="track" type="button">📈 记录</button>
@@ -257,6 +263,39 @@
     <div class="dialog-body">
       <p class="hint" id="nearby-origin">距离从：地图中心</p>
       <ul id="nearby-list" class="item-list"></ul>
+      <div id="weather-panel" class="weather-panel hidden">
+        <div class="wx-head">
+          <div>
+            <strong id="wx-resort-title">--</strong>
+            <span id="wx-updated" class="wx-sub">尚未刷新</span>
+          </div>
+          <button id="wx-refresh-btn" class="secondary-btn wx-refresh" type="button">🔄 刷新</button>
+        </div>
+        <div id="wx-alert" class="wx-alert hidden"></div>
+        <div id="wx-zones" class="wx-zones">
+          <div class="wx-zone-card">
+            <span class="wx-zone-name" id="wx-summit-name">山顶</span>
+            <div class="wx-temp-row"><span class="wx-icon" id="wx-summit-icon">⛅</span><strong id="wx-summit-temp">--</strong></div>
+            <span class="wx-detail" id="wx-summit-meta">连网刷新查看山顶实况</span>
+          </div>
+          <div class="wx-zone-card">
+            <span class="wx-zone-name" id="wx-base-name">山脚</span>
+            <div class="wx-temp-row"><span class="wx-icon" id="wx-base-icon">⛅</span><strong id="wx-base-temp">--</strong></div>
+            <span class="wx-detail" id="wx-base-meta">连网刷新查看山脚实况</span>
+          </div>
+        </div>
+        <div class="stat-grid wx-snow-grid">
+          <div class="stat-box"><strong id="wx-snow-24">--</strong><span>过去 24h 新雪</span></div>
+          <div class="stat-box"><strong id="wx-snow-48">--</strong><span>过去 48h 累计</span></div>
+          <div class="stat-box"><strong id="wx-freeze">--</strong><span>冰冻线海拔</span></div>
+        </div>
+        <div id="wx-sun-card" class="wx-sun-card">
+          <strong id="wx-sun-title">☀️ 太阳朝向与雪质参考（离线可用）</strong>
+          <p id="wx-sun-desc" class="wx-sun-desc">--</p>
+        </div>
+        <div id="wx-daily" class="wx-daily"></div>
+        <p class="hint small" style="margin-top:8px;">气象数据来自 Open-Meteo（刷新后自动缓存本地，上山离线可查看上次结果）。</p>
+      </div>
       <div id="route-panel" class="route-panel hidden">
         <p class="hint">100% 离线雪道+缆车寻路：严格只走下山雪道和上山缆车，可按难度避开黑道。</p>
         <label class="field">
@@ -363,6 +402,7 @@
       <p id="dialog-sw-status" class="note">正在检查离线缓存...</p>
       <p id="sun-info" class="hint"></p>
       <div class="dialog-actions wrap" style="margin-bottom: 10px;">
+        <button id="open-weather-btn" class="secondary-btn" type="button">❄️ 山顶/山脚天气与降雪</button>
         <a id="status-link" class="secondary-btn" href="https://www.vail.com/the-mountain/mountain-conditions/terrain-and-lift-status.aspx" target="_blank" rel="noopener noreferrer">🟢 官方实时雪道/缆车状态 ↗</a>
       </div>
 
@@ -382,6 +422,7 @@
           <label><input type="radio" name="units" value="metric" /><span>公制 m/kmh</span></label>
         </div>
       </div>
+      <label class="setting-row check"><span>3D 立体地形视角（双指可上下倾斜）</span><input type="checkbox" id="set-terrain3d" /></label>
       <label class="setting-row check"><span>显示餐厅/设施图标</span><input type="checkbox" id="set-pois" /></label>
       <label class="setting-row check"><span>雪道内显示方向小三角</span><input type="checkbox" id="set-arrows" /></label>
       <label class="setting-row check"><span>显示坡度高亮与最陡角度</span><input type="checkbox" id="set-slope" /></label>
@@ -444,6 +485,7 @@
       <p class="hint" id="topo-progress">--</p>
       <p class="hint" id="data-updated">--</p>
       <div class="dialog-actions wrap">
+        <button id="dem-cache-btn" class="secondary-btn" type="button">⛰️ 缓存 3D 地形 (~5 MB)</button>
         <button id="check-update-btn" class="secondary-btn" type="button">只检查雪道数据更新</button>
       </div>
 

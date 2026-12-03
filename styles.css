@@ -212,6 +212,7 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 }
 .zoom-group button + button { border-top: 1px solid var(--border); }
 .zoom-group button svg { width: 19px; height: 19px; }
+.zoom-group .btn-3d-txt { font-size: 13.5px; font-weight: 900; line-height: 19px; letter-spacing: -0.02em; }
 .zoom-group button.active { background: var(--accent); color: #fff; }
 .zoom-group button:active { transform: scale(0.94); }
 
@@ -348,7 +349,8 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 .dialog-body { padding: 12px 16px 18px; overflow-y: auto; flex: 1; min-height: 0; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y; }
 .dialog-body h3 { margin: 16px 0 8px; font-size: 14px; }
 
-.tabs { display: flex; gap: 4px; overflow-x: auto; }
+.tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
 .tab { border: none; background: transparent; padding: 7px 10px; border-radius: 9px; font-size: 13.5px; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
 .tab.active { background: var(--surface-2); color: var(--text); }
 
@@ -610,3 +612,58 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
   font-weight: 600; border-radius: 4px;
 }
 .maplibregl-ctrl-attrib { display: none !important; }
+
+/* ---------- Run Elevation & Slope Profile (Feature Card) ---------- */
+.feature-profile {
+  margin: 4px 0 9px;
+  padding: 6px 8px 4px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.feature-profile svg { display: block; width: 100%; height: 64px; overflow: visible; }
+.prof-meta-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 2px;
+}
+.prof-peak-tag { font-weight: 800; color: #c2410c; }
+:root[data-theme="dark"] .prof-peak-tag { color: #fb923c; }
+
+/* ---------- Alpine Weather Panel ---------- */
+.wx-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.wx-head strong { display: block; font-size: 15px; }
+.wx-sub { font-size: 11.5px; color: var(--muted); }
+.wx-refresh { flex: 0 0 auto; padding: 7px 12px; font-size: 12.5px; }
+.wx-alert {
+  margin-bottom: 10px; padding: 8px 11px; border-radius: 10px;
+  background: rgba(217, 119, 6, 0.16); border: 1px solid rgba(217, 119, 6, 0.45);
+  color: #b45309; font-size: 12.5px; font-weight: 700; line-height: 1.4;
+}
+:root[data-theme="dark"] .wx-alert { color: #fbbf24; }
+.wx-zones { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px; }
+.wx-zone-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+  padding: 10px; display: flex; flex-direction: column; gap: 4px;
+}
+.wx-zone-name { font-size: 11.5px; font-weight: 700; color: var(--muted); }
+.wx-temp-row { display: flex; align-items: center; gap: 6px; }
+.wx-icon { font-size: 22px; line-height: 1; }
+.wx-temp-row strong { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.wx-detail { font-size: 11.5px; color: var(--muted); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.wx-snow-grid { margin-bottom: 10px; }
+.wx-sun-card {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+  border: 1px solid var(--border); border-radius: 12px; padding: 9px 11px; margin-bottom: 10px;
+}
+.wx-sun-card strong { display: block; font-size: 12.5px; margin-bottom: 3px; }
+.wx-sun-desc { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.wx-daily { display: flex; flex-direction: column; gap: 6px; }
+.wx-day-row {
+  display: grid; grid-template-columns: 56px 28px 1fr auto; align-items: center; gap: 8px;
+  padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 12.5px; font-variant-numeric: tabular-nums;
+}
+.wx-day-name { font-weight: 700; }
+.wx-day-snow { font-size: 11.5px; color: var(--accent); font-weight: 700; }
+.wx-day-temps { font-weight: 800; text-align: right; white-space: nowrap; }
+:root[data-glove="on"] .zoom-group .btn-3d-txt { font-size: 16px; line-height: 23px; }

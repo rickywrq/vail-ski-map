@@ -12,6 +12,10 @@
       "bbox": [-106.415, 39.560, -106.290, 39.655],
       "center": [-106.355, 39.603],
       "zoom": 12.7,
+      "weather": {
+        "summit": { "name": "山顶 (Mountaintop)", "coords": [-106.348, 39.605], "ele_m": 3430 },
+        "base": { "name": "山脚 (Vail Village)", "coords": [-106.374, 39.640], "ele_m": 2475 }
+      },
       "zones": [
         { "name": "Vail Village", "center": [-106.372, 39.627], "zoom": 14.2 },
         { "name": "Lionshead", "center": [-106.388, 39.628], "zoom": 14.3 },
@@ -32,6 +36,10 @@
       "bbox": [-106.590, 39.555, -106.470, 39.650],
       "center": [-106.527, 39.600],
       "zoom": 12.9,
+      "weather": {
+        "summit": { "name": "山顶 (BC Summit)", "coords": [-106.517, 39.569], "ele_m": 3487 },
+        "base": { "name": "山脚 (BC Village)", "coords": [-106.516, 39.605], "ele_m": 2469 }
+      },
       "zones": [
         { "name": "BC Village", "center": [-106.514, 39.601], "zoom": 14.4 },
         { "name": "Bachelor Gulch", "center": [-106.545, 39.613], "zoom": 14.2 },
