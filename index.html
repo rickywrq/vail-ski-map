@@ -135,6 +135,11 @@
           <span class="sw sw-o"></span><span id="leg-t2">24°</span>
           <span class="sw sw-r"></span><span id="leg-t3">30°</span>
         </button>
+        <button id="ele-legend" class="ele-legend hidden" type="button" aria-label="海拔高度分层设色图例，点击设置">
+          <span id="ele-leg-lo">7.2k</span>
+          <span class="ele-grad" aria-hidden="true"></span>
+          <span id="ele-leg-hi">11.6k ft</span>
+        </button>
       </div>
       <div class="locate-controls" aria-label="定位与指南针">
         <button id="reset-north-btn" class="fab hidden" type="button" aria-label="指南针：点击恢复正北朝上">
@@ -437,6 +442,7 @@
           <label><input type="radio" name="exag" value="2.5" /><span>2.5× 震撼</span></label>
         </div>
       </div>
+      <label class="setting-row check"><span>高度分层设色 + 山体阴影 <small class="muted-inline">（区分山脊/山谷）</small></span><input type="checkbox" id="set-relief" /></label>
       <label class="setting-row check"><span>显示餐厅/设施图标</span><input type="checkbox" id="set-pois" /></label>
       <label class="setting-row check"><span>雪道内显示方向小三角</span><input type="checkbox" id="set-arrows" /></label>
       <label class="setting-row check"><span>显示坡度高亮与最陡角度</span><input type="checkbox" id="set-slope" /></label>

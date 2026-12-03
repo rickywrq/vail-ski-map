@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "4.0.2";
+  const APP_VERSION = "4.0.3";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -63,7 +63,7 @@
   const ALL_DIFFS = ["green", "blue", "black", "double-black"];
   const storedSettings = store.get("settings", {});
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "hd", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false, terrainExag: 1.5 },
+    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "hd", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false, terrainExag: 1.5, eleRelief: false },
     storedSettings
   );
   if (settings.tempUnit !== "c" && settings.tempUnit !== "f") settings.tempUnit = "c";
@@ -730,6 +730,10 @@
     openSettingsDialog();
     $("slope-config").scrollIntoView({ behavior: "smooth", block: "center" });
   });
+  $("ele-legend").addEventListener("click", () => {
+    openSettingsDialog();
+    $("set-relief").scrollIntoView({ behavior: "smooth", block: "center" });
+  });
 
   function applyTheme() {
     const t = resolvedTheme();
@@ -740,6 +744,7 @@
     const set = (id, prop, val) => { if (map.getLayer(id)) map.setPaintProperty(id, prop, val); };
     set("bg", "background-color", p.bg);
     applyBasemapPaint();
+    applyEleReliefPaint();
     set("runs-area", "fill-color", diffExpr(p.easy, p.inter, p.adv, p.exp, p.unk));
     set("runs-area", "fill-opacity", p.area);
     set("runs-casing", "line-color", p.casing);
@@ -874,10 +879,94 @@
     if (map.getLayer("basemap-layer")) map.removeLayer("basemap-layer");
     if (map.getSource("basemap-src")) map.removeSource("basemap-src");
     const bm = BASEMAPS[id];
-    if (!bm) return;
+    if (!bm) {
+      applyEleReliefPaint();
+      return;
+    }
     map.addSource("basemap-src", { type: "raster", tiles: [bm.tileUrl], tileSize: 256, maxzoom });
-    map.addLayer({ id: "basemap-layer", type: "raster", source: "basemap-src" }, "runs-area");
+    const beforeId = map.getLayer("ele-color-relief") ? "ele-color-relief" : map.getLayer("ele-hillshade") ? "ele-hillshade" : "runs-area";
+    map.addLayer({ id: "basemap-layer", type: "raster", source: "basemap-src" }, beforeId);
     applyBasemapPaint();
+    applyEleReliefPaint();
+  }
+
+  // Hypsometric elevation tinting + Swiss Igor hillshade (uses cached Terrarium DEM tiles; zero clash with green/blue/black/red trails)
+  function eleReliefColorExpr(dark) {
+    return dark
+      ? ["interpolate", ["linear"], ["elevation"], 2150, "#090e1a", 2480, "#152036", 2780, "#24344d", 3050, "#394c68", 3300, "#556987", 3550, "#788ca8"]
+      : ["interpolate", ["linear"], ["elevation"], 2150, "#556782", 2480, "#7d91ab", 2780, "#b3aba0", 3050, "#ded3be", 3300, "#f1f5f9", 3550, "#ffffff"];
+  }
+
+  function updateEleLegend() {
+    const el = $("ele-legend");
+    if (!el) return;
+    el.classList.toggle("hidden", !settings.eleRelief);
+    $("ele-leg-lo").textContent = imperial() ? "7.2k" : "2.2k";
+    $("ele-leg-hi").textContent = imperial() ? "11.6k ft" : "3.5k m";
+  }
+
+  function applyEleReliefPaint() {
+    if (!mapReady) return;
+    const dark = resolvedTheme() === "dark";
+    if (map.getLayer("ele-color-relief")) {
+      const op = settings.basemap === "none" ? 0.88 : settings.basemap === "satellite" ? 0.36 : dark ? 0.62 : 0.56;
+      map.setPaintProperty("ele-color-relief", "color-relief-color", eleReliefColorExpr(dark));
+      map.setPaintProperty("ele-color-relief", "color-relief-opacity", op);
+    }
+    if (map.getLayer("ele-hillshade")) {
+      map.setPaintProperty("ele-hillshade", "hillshade-exaggeration", dark ? 0.52 : 0.44);
+      map.setPaintProperty("ele-hillshade", "hillshade-shadow-color", dark ? "#020617" : "#0f172a");
+      map.setPaintProperty("ele-hillshade", "hillshade-highlight-color", dark ? "#94a3b8" : "#ffffff");
+    }
+  }
+
+  function applyEleRelief() {
+    updateEleLegend();
+    if (!mapReady) return;
+    if (settings.eleRelief) {
+      if (!map.getSource("relief-dem")) {
+        map.addSource("relief-dem", {
+          type: "raster-dem",
+          tiles: [DEM_TILE_URL],
+          tileSize: 256,
+          encoding: "terrarium",
+          maxzoom: DEM_MAX_Z
+        });
+      }
+      const dark = resolvedTheme() === "dark";
+      const op = settings.basemap === "none" ? 0.88 : settings.basemap === "satellite" ? 0.36 : dark ? 0.62 : 0.56;
+      if (!map.getLayer("ele-color-relief")) {
+        map.addLayer({
+          id: "ele-color-relief",
+          type: "color-relief",
+          source: "relief-dem",
+          paint: {
+            "color-relief-color": eleReliefColorExpr(dark),
+            "color-relief-opacity": op
+          }
+        }, "runs-area");
+      }
+      if (!map.getLayer("ele-hillshade")) {
+        map.addLayer({
+          id: "ele-hillshade",
+          type: "hillshade",
+          source: "relief-dem",
+          paint: {
+            "hillshade-method": "igor",
+            "hillshade-illumination-direction": 315,
+            "hillshade-illumination-anchor": "map",
+            "hillshade-exaggeration": dark ? 0.52 : 0.44,
+            "hillshade-shadow-color": dark ? "#020617" : "#0f172a",
+            "hillshade-highlight-color": dark ? "#94a3b8" : "#ffffff"
+          }
+        }, "runs-area");
+      }
+      applyEleReliefPaint();
+    } else {
+      try { if (map.getLayer("ele-hillshade")) map.removeLayer("ele-hillshade"); } catch { /* ignore */ }
+      try { if (map.getLayer("ele-color-relief")) map.removeLayer("ele-color-relief"); } catch { /* ignore */ }
+      try { if (map.getSource("relief-dem")) map.removeSource("relief-dem"); } catch { /* ignore */ }
+    }
   }
 
   function syncTerrain3dUI() {
@@ -3641,6 +3730,7 @@
     document.querySelectorAll('#quality-seg input').forEach((i) => (i.checked = i.value === settings.tileQuality));
     $("set-terrain3d").checked = Boolean(state.terrain3d);
     document.querySelectorAll('#exag-seg input').forEach((i) => (i.checked = Number(i.value) === settings.terrainExag));
+    $("set-relief").checked = Boolean(settings.eleRelief);
     $("set-pois").checked = settings.showPois;
     $("set-arrows").checked = settings.arrows;
     $("set-slope").checked = settings.slope;
@@ -3680,6 +3770,12 @@
     }
     toast(`⛰️ 3D 相对起伏倍率已设为 ${settings.terrainExag.toFixed(1)}×`);
   }));
+  $("set-relief").addEventListener("change", (e) => {
+    settings.eleRelief = e.target.checked;
+    saveSettings();
+    applyEleRelief();
+    toast(settings.eleRelief ? "🎨 已开启高度分层设色 + 山体阴影（谷底深蓝灰 → 山顶雪白）" : "已关闭高度分层设色");
+  });
   $("set-pois").addEventListener("change", (e) => { settings.showPois = e.target.checked; saveSettings(); applyPoiVisibility(); });
   $("set-arrows").addEventListener("change", (e) => {
     settings.arrows = e.target.checked;
@@ -3748,6 +3844,7 @@
     updateWhere(true);
     updateGuide();
     updateTrackUI();
+    updateEleLegend();
     if (state.activeRoute?.res?.ok) $("route-summary").textContent = formatRouteSummary(state.activeRoute.res, state.activeRoute);
     if (state.selected) showFeature(state.selected.f, state.selected.kind);
     if ($("nearby-dialog").open && state.nearbyTab === "weather") renderWeatherData(currentResort(), store.get(`weather:${state.resortId}`, null));
@@ -4385,6 +4482,7 @@
       applyFilter();
       applyOverlayToggles();
       applyBasemap();
+      applyEleRelief();
       syncTerrain3dUI();
       applyPoiVisibility();
       updatePoiLabelField();

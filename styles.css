@@ -278,7 +278,7 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
   pointer-events: none; margin-left: auto;
   display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
 }
-.locate-controls .fab, .dock-left-stack .slope-legend { pointer-events: auto; }
+.locate-controls .fab, .dock-left-stack .slope-legend, .dock-left-stack .ele-legend { pointer-events: auto; }
 .fab.locate { width: 54px; height: 54px; border-radius: 50%; font-size: 9.5px; }
 .fab.locate svg { width: 22px; height: 22px; }
 #reset-north-btn { border-radius: 50%; }
@@ -478,6 +478,20 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
   background: var(--surface);
   padding: 5px 9px; font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums;
   box-shadow: var(--shadow); cursor: pointer; margin-bottom: 2px;
+}
+.ele-legend {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface);
+  padding: 4px 8px; font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums;
+  color: var(--muted); box-shadow: var(--shadow); cursor: pointer; margin-bottom: 2px;
+}
+.ele-grad {
+  width: 52px; height: 7px; border-radius: 999px; border: 1px solid var(--border);
+  background: linear-gradient(90deg, #556782 0%, #7d91ab 22%, #b3aba0 48%, #ded3be 72%, #f1f5f9 88%, #ffffff 100%);
+}
+:root[data-theme="dark"] .ele-grad {
+  background: linear-gradient(90deg, #090e1a 0%, #152036 25%, #24344d 50%, #394c68 72%, #556987 88%, #788ca8 100%);
 }
 
 /* Offline Route Bar (bottom dock) */
