@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.3.1";
+  const APP_VERSION = "3.3.2";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1551,6 +1551,39 @@
 
   let userMovedMap = false;
   let lastViewportH = 0;
+  let fixedProbe = null;
+
+  // iOS standalone PWA (black-translucent + viewport-fit=cover) has a WebKit bug where
+  // 100% / 100vh / position:fixed stops short by env(safe-area-inset-top) (~47–62px),
+  // leaving a blank chin strip at the very bottom of the screen. Measure & expand --app-h to screenH.
+  function syncAppHeight() {
+    const isIphone = /iPhone|iPod/.test(navigator.userAgent);
+    if (!isIphone || !isStandalonePwa()) {
+      document.documentElement.style.removeProperty("--app-h");
+      return;
+    }
+    const focused = document.activeElement;
+    if (focused && /^(INPUT|TEXTAREA|SELECT)$/.test(focused.tagName)) return;
+    if (!fixedProbe) {
+      fixedProbe = document.createElement("div");
+      fixedProbe.setAttribute("aria-hidden", "true");
+      fixedProbe.style.cssText = "position:fixed;inset:0;pointer-events:none;visibility:hidden;z-index:-1;";
+      document.body.appendChild(fixedProbe);
+    }
+    const isPortrait = window.matchMedia("(orientation: portrait)").matches;
+    const screenH = isPortrait
+      ? Math.max(window.screen.height || 0, window.screen.width || 0)
+      : Math.min(window.screen.height || 0, window.screen.width || 0);
+    const fixedH = Math.round(fixedProbe.getBoundingClientRect().height || 0);
+    const innerH = Math.round(window.innerHeight || 0);
+    const baseH = Math.min(fixedH || innerH, innerH || fixedH);
+    const gap = screenH - baseH;
+    if (screenH > 0 && gap >= 1 && gap <= 110) {
+      document.documentElement.style.setProperty("--app-h", `${screenH}px`);
+    } else {
+      document.documentElement.style.removeProperty("--app-h");
+    }
+  }
 
   function syncHudOffset() {
     if (settings.cleanMode) return;
@@ -1601,6 +1634,7 @@
 
   function syncViewport(refitIfUntouched = false) {
     if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+    syncAppHeight();
     syncHudOffset();
     if (!map) return;
     map.resize();
@@ -3197,6 +3231,12 @@
       });
       window.addEventListener("orientationchange", () => setTimeout(() => syncViewport(), 250));
       document.addEventListener("focusout", () => setTimeout(() => syncViewport(), 120));
+      window.addEventListener("scroll", () => {
+        const f = document.activeElement;
+        if (!(f && /^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName)) && (window.scrollX || window.scrollY)) {
+          window.scrollTo(0, 0);
+        }
+      }, { passive: true });
       map.getSource("pins").setData(pinsFC());
       updateTrackSource();
       await loadData();
@@ -3215,6 +3255,7 @@
 
   // ---------------------------------------------------------------- boot
   async function boot() {
+    syncAppHeight();
     applyTheme();
     applyModes();
     let cfg;
