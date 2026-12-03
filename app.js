@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "4.0.1";
+  const APP_VERSION = "4.0.2";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -56,16 +56,21 @@
   const DEM_TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
   const DEM_MIN_Z = 11;
   const DEM_MAX_Z = 13;
+  // Base elevation floor (m) subtracted in MapLibre custom DEM unpack so 3D exaggeration amplifies
+  // skiable mountain relief (vertical drop ~1075-1280 m) instead of lifting the 2400 m plateau into the sky.
+  const DEM_BASE_M = 2150;
+  const TERRAIN_EXAG_OPTIONS = [1, 1.5, 2, 2.5];
   const ALL_DIFFS = ["green", "blue", "black", "double-black"];
   const storedSettings = store.get("settings", {});
   const settings = Object.assign(
-    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "hd", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false },
+    { theme: "auto", units: "imperial", tempUnit: "c", showPois: true, wakeLock: false, autoSwitch: true, topo: false, basemap: null, tileQuality: "hd", packAtByMap: {}, arrows: false, slope: false, slopeRange: [18, 24, 30], showSkied: true, lastLiftAlert: true, lastLiftTime: "15:00", routeRank: 2, diffFilter: [...ALL_DIFFS], cleanMode: false, gloveMode: false, terrainExag: 1.5 },
     storedSettings
   );
   if (settings.tempUnit !== "c" && settings.tempUnit !== "f") settings.tempUnit = "c";
   if (!settings.basemap) settings.basemap = settings.topo ? "usgs" : "none";
   if (settings.basemap !== "none" && !BASEMAPS[settings.basemap]) settings.basemap = "esri-topo";
   if (settings.tileQuality !== "std" && settings.tileQuality !== "hd") settings.tileQuality = "hd";
+  settings.terrainExag = TERRAIN_EXAG_OPTIONS.includes(Number(settings.terrainExag)) ? Number(settings.terrainExag) : 1.5;
   if (!settings.packAtByMap || typeof settings.packAtByMap !== "object") settings.packAtByMap = {};
   if (!Array.isArray(settings.diffFilter)) settings.diffFilter = [...ALL_DIFFS];
   settings.diffFilter = ALL_DIFFS.filter((k) => settings.diffFilter.includes(k));
@@ -900,11 +905,17 @@
 
   function ensureTerrainSource() {
     if (!map.getSource("terrain-dem")) {
+      // Custom Terrarium unpack shifting 0 m to DEM_BASE_M (valley floor): preserves 100% of cached Terrarium tiles
+      // while making exaggeration scale mountain vertical drop instead of the 2,400 m Colorado plateau.
       map.addSource("terrain-dem", {
         type: "raster-dem",
         tiles: [DEM_TILE_URL],
         tileSize: 256,
-        encoding: "terrarium",
+        encoding: "custom",
+        redFactor: 256,
+        greenFactor: 1,
+        blueFactor: 1 / 256,
+        baseShift: 32768 + DEM_BASE_M,
         maxzoom: DEM_MAX_Z
       });
     }
@@ -913,7 +924,7 @@
   function getTerrainElev(pt) {
     if (!mapReady || !pt) return null;
     const ev = map.queryTerrainElevation?.(pt);
-    return typeof ev === "number" && Number.isFinite(ev) && ev > 100 ? ev : null;
+    return typeof ev === "number" && Number.isFinite(ev) && ev > 5 ? ev : null;
   }
 
   function sync3dCenterElevation() {
@@ -1034,7 +1045,7 @@
         if (!map.getTerrain()) {
           // Clear MapLibre v5.24.1 leaked _elevationFreeze so DEM arrival clamps elevation on the exact same frame (no 2nd-toggle jump)
           map._elevationFreeze = false;
-          try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.0 }); } catch { /* ignore */ }
+          try { map.setTerrain({ source: "terrain-dem", exaggeration: settings.terrainExag }); } catch { /* ignore */ }
         }
         map.triggerRepaint();
         if (!animatePitch || map.getPitch() >= 38) {
@@ -3629,6 +3640,7 @@
     document.querySelectorAll('#basemap-seg input').forEach((i) => (i.checked = i.value === settings.basemap));
     document.querySelectorAll('#quality-seg input').forEach((i) => (i.checked = i.value === settings.tileQuality));
     $("set-terrain3d").checked = Boolean(state.terrain3d);
+    document.querySelectorAll('#exag-seg input').forEach((i) => (i.checked = Number(i.value) === settings.terrainExag));
     $("set-pois").checked = settings.showPois;
     $("set-arrows").checked = settings.arrows;
     $("set-slope").checked = settings.slope;
@@ -3656,6 +3668,18 @@
   }
   $("terrain-3d-btn").addEventListener("click", () => toggleTerrain3d());
   $("set-terrain3d").addEventListener("change", (e) => toggleTerrain3d(e.target.checked));
+  document.querySelectorAll('#exag-seg input').forEach((i) => i.addEventListener("change", () => {
+    const v = Number(i.value);
+    settings.terrainExag = TERRAIN_EXAG_OPTIONS.includes(v) ? v : 1.5;
+    saveSettings();
+    if (state.terrain3d && mapReady && map.getSource("terrain-dem")) {
+      map._elevationFreeze = false;
+      try { map.setTerrain({ source: "terrain-dem", exaggeration: settings.terrainExag }); } catch { /* ignore */ }
+      map.triggerRepaint();
+      setTimeout(sync3dCenterElevation, 16);
+    }
+    toast(`⛰️ 3D 相对起伏倍率已设为 ${settings.terrainExag.toFixed(1)}×`);
+  }));
   $("set-pois").addEventListener("change", (e) => { settings.showPois = e.target.checked; saveSettings(); applyPoiVisibility(); });
   $("set-arrows").addEventListener("change", (e) => {
     settings.arrows = e.target.checked;
