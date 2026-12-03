@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.4.4";
+  const APP_VERSION = "3.4.8";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -880,6 +880,7 @@
   let terrainBusy = false;
   let terrainApplied = false;
   let terrainCleanup = null;
+  let pre3dBearing = 0;
 
   function cancelTerrainPending() {
     if (terrainCleanup) {
@@ -935,6 +936,31 @@
     }
   }
 
+  function safeCenter(c, fallback) {
+    if (c && Number.isFinite(c.lng) && Number.isFinite(c.lat)) return c;
+    if (fallback && Number.isFinite(fallback.lng) && Number.isFinite(fallback.lat)) return fallback;
+    const rc = currentResort()?.center || [-106.527, 39.6];
+    return { lng: rc[0], lat: rc[1] };
+  }
+
+  function clearTerrainCleanly(keepCenter, keepZoom, keepBearing) {
+    if (!mapReady) return;
+    const r = currentResort();
+    const c = safeCenter(keepCenter, map.getCenter());
+    const z = Number.isFinite(keepZoom) ? keepZoom : map.getZoom();
+    const b = Number.isFinite(keepBearing) ? keepBearing : map.getBearing();
+    try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
+    // Remove terrain-dem source so re-enabling 3D always builds a fresh SourceCache without stale GPU textures
+    try { if (map.getSource("terrain-dem")) map.removeSource("terrain-dem"); } catch { /* ignore */ }
+    if (map.getLayer("terrain-hillshade")) map.setLayoutProperty("terrain-hillshade", "visibility", "none");
+    map.touchPitch.disable();
+    map.setMaxPitch(0);
+    map.setMaxZoom(18);
+    if (r) map.setMaxBounds(resortMaxBounds(r));
+    map.jumpTo({ center: c, zoom: z, bearing: b, pitch: 0, elevation: 0 });
+    map.triggerRepaint();
+  }
+
   // Called if user grabs/drags/pinches the map mid-transition: yield immediately without snapping camera back
   function interruptTerrainByUser() {
     if (!terrainBusy) return;
@@ -946,12 +972,7 @@
       // User interrupted 3D->2D flatten: safely tear down terrain outside MapLibre's event stack at current pos
       setTimeout(() => {
         if (settings.terrain3d || !mapReady) return;
-        try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
-        if (map.getLayer("terrain-hillshade")) map.setLayoutProperty("terrain-hillshade", "visibility", "none");
-        map.touchPitch.disable();
-        map.setMaxPitch(0);
-        const r = currentResort();
-        if (r) map.setMaxBounds(resortMaxBounds(r));
+        clearTerrainCleanly(map.getCenter(), map.getZoom(), map.getBearing());
         terrainApplied = false;
       }, 0);
     }
@@ -963,7 +984,7 @@
     const want = Boolean(settings.terrain3d);
     const dark = resolvedTheme() === "dark";
 
-    // Never tear down / recreate MapLibre WebGL terrain mid-transition: let the current 320-480ms step finish,
+    // Never tear down / recreate MapLibre WebGL terrain mid-transition: let the current 300-450ms step finish,
     // then finishTerrainStep() automatically reconciles to the latest settings.terrain3d!
     if (terrainBusy) return;
     if (want === terrainApplied) {
@@ -974,9 +995,9 @@
     }
 
     terrainBusy = true;
-    const anchor = map.getCenter();
-    const anchorZoom = map.getZoom();
-    const anchorBearing = map.getBearing();
+    const anchor = safeCenter(map.getCenter());
+    const anchorZoom = Number.isFinite(map.getZoom()) ? map.getZoom() : 13;
+    const anchorBearing = Number.isFinite(map.getBearing()) ? map.getBearing() : 0;
     const r = currentResort();
 
     if (want) {
@@ -984,35 +1005,46 @@
       if (map.getLayer("terrain-hillshade")) {
         map.setLayoutProperty("terrain-hillshade", "visibility", "visible");
       }
-      // Relax maxBounds while pitched so 48° 3D tilt at overview zoom never hits the bounds clamp wall
+      // Relax maxBounds while pitched so 3D tilt at overview zoom never hits the bounds clamp wall
       if (r) {
         const [w, s, e, n] = r.bbox;
         map.setMaxBounds([[w - 0.16, s - 0.14], [e + 0.16, n + 0.14]]);
       }
-      map.setMaxPitch(65);
+      map.setMaxPitch(58);
+      map.setMaxZoom(15.5);
       map.touchPitch.enable();
 
       // Defer setTerrain to a clean macrotask (never synchronously inside a DOM/render callback)
       const startTimer = setTimeout(() => {
         if (!mapReady) { terrainBusy = false; return; }
         if (!map.getTerrain()) {
-          try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.35 }); } catch { /* ignore */ }
+          try { map.setTerrain({ source: "terrain-dem", exaggeration: 1.15 }); } catch { /* ignore */ }
         }
-        if (!animatePitch || map.getPitch() >= 44) {
+        map.triggerRepaint();
+        if (!animatePitch || map.getPitch() >= 40) {
           finishTerrainStep(true);
           return;
         }
         let tilted = false;
         let waitTimer = null;
         let safetyTimer = null;
-        const hasElev = () => {
-          const ev = map.queryTerrainElevation?.(anchor);
-          return typeof ev === "number" && Number.isFinite(ev) && ev > 100;
+        let postElevListener = null;
+        const getElev = (pt) => {
+          const ev = map.queryTerrainElevation?.(pt);
+          return typeof ev === "number" && Number.isFinite(ev) && ev > 100 ? ev : null;
         };
-        const onTiltEnd = () => {
-          clearTimeout(safetyTimer);
-          // Finish in a macrotask strictly outside MapLibre's moveend/_render stack
-          setTimeout(() => finishTerrainStep(true), 0);
+        const syncCenterElev = (pt, z, b, p) => {
+          const ev = getElev(pt);
+          if (ev != null) {
+            const cur = map.getCenterElevation?.() || 0;
+            if (Math.abs(cur - ev) > 15) {
+              if (z != null) map.jumpTo({ center: pt, zoom: z, bearing: b, pitch: p, elevation: ev });
+              else map.setCenterElevation?.(ev);
+            }
+            map.triggerRepaint();
+            return true;
+          }
+          return false;
         };
         const doTilt = () => {
           if (tilted) return;
@@ -1020,20 +1052,48 @@
           clearTimeout(waitTimer);
           map.off("sourcedata", onData);
           if (!settings.terrain3d) {
-            // User already flipped back to 2D while waiting for DEM tile -> skip tilting and reconcile straight to 2D
             finishTerrainStep(true);
             return;
           }
+          // Vail & Beaver Creek both face NORTH (summit to the south, valley to the north).
+          // Looking south (bearing=180°, just like real resort trail maps) places the camera over the open north valley.
+          pre3dBearing = anchorBearing;
+          const targetBearing = Math.abs(anchorBearing) < 45 ? 180 : anchorBearing;
+          const targetZoom = Math.min(anchorZoom, 14.4);
+          const ev = getElev(anchor);
+          const onTiltEnd = () => {
+            clearTimeout(safetyTimer);
+            setTimeout(() => {
+              if (settings.terrain3d && mapReady) {
+                if (!syncCenterElev(anchor, targetZoom, targetBearing, 50)) {
+                  // DEM tile still arriving over slow network: clamp center elevation the moment it lands
+                  postElevListener = (e) => {
+                    if (e.sourceId !== "terrain-dem" || !settings.terrain3d) return;
+                    if (syncCenterElev(map.getCenter())) {
+                      map.off("sourcedata", postElevListener);
+                      postElevListener = null;
+                    }
+                  };
+                  map.on("sourcedata", postElevListener);
+                  setTimeout(() => { if (postElevListener) { map.off("sourcedata", postElevListener); postElevListener = null; } }, 4000);
+                }
+              }
+              finishTerrainStep(true);
+            }, 0);
+          };
           map.once("moveend", onTiltEnd);
-          safetyTimer = setTimeout(onTiltEnd, 750);
+          safetyTimer = setTimeout(onTiltEnd, 850);
           terrainCleanup = () => {
             clearTimeout(safetyTimer);
             map.off("moveend", onTiltEnd);
+            if (postElevListener) { map.off("sourcedata", postElevListener); postElevListener = null; }
           };
-          map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 48, duration: 450 });
+          const easeOpts = { center: anchor, zoom: targetZoom, bearing: targetBearing, pitch: 50, duration: 550 };
+          if (ev != null) easeOpts.elevation = ev;
+          map.easeTo(easeOpts);
         };
         const onData = (e) => {
-          if (e.sourceId === "terrain-dem" && hasElev()) setTimeout(doTilt, 16);
+          if (e.sourceId === "terrain-dem" && getElev(anchor) != null) setTimeout(doTilt, 16);
         };
         terrainCleanup = () => {
           tilted = true;
@@ -1041,29 +1101,19 @@
           clearTimeout(safetyTimer);
           map.off("sourcedata", onData);
         };
-        if (hasElev()) {
+        if (getElev(anchor) != null) {
           setTimeout(doTilt, 16);
         } else {
           map.on("sourcedata", onData);
-          waitTimer = setTimeout(doTilt, 600);
+          waitTimer = setTimeout(doTilt, 900);
         }
       }, 0);
       terrainCleanup = () => clearTimeout(startTimer);
     } else {
       const teardown2d = () => {
-        // Strictly run setTerrain(null) in a macrotask outside MapLibre's moveend/_render call stack
-        // so painter.renderToTexture.destruct() can never crash an in-progress WebGL frame!
         setTimeout(() => {
           if (!mapReady) { terrainBusy = false; return; }
-          const curCenter = map.getCenter();
-          const curZoom = map.getZoom();
-          const curBearing = map.getBearing();
-          try { if (map.getTerrain()) map.setTerrain(null); } catch { /* ignore */ }
-          if (map.getLayer("terrain-hillshade")) map.setLayoutProperty("terrain-hillshade", "visibility", "none");
-          map.touchPitch.disable();
-          map.setMaxPitch(0);
-          if (r) map.setMaxBounds(resortMaxBounds(r));
-          map.jumpTo({ center: curCenter, zoom: curZoom, bearing: curBearing, pitch: 0 });
+          clearTerrainCleanly(map.getCenter(), map.getZoom(), map.getBearing());
           finishTerrainStep(false);
         }, 0);
       };
@@ -1079,7 +1129,7 @@
           clearTimeout(safetyTimer);
           map.off("moveend", onFlatEnd);
         };
-        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: anchorBearing, pitch: 0, duration: 300 });
+        map.easeTo({ center: anchor, zoom: anchorZoom, bearing: pre3dBearing, pitch: 0, duration: 360 });
       } else {
         teardown2d();
       }
@@ -2196,6 +2246,15 @@
       updateGpsButton();
       map.fitBounds(resortContentBounds(state.resortId), { padding: 8, bearing: map.getBearing(), duration: 700 });
       return;
+    }
+    if (level === "close" && settings.terrain3d) {
+      // Ultra-close 200 ft fork view works best in flat 2D (3D caps at z=14.6 to stay above mountain peaks)
+      settings.terrain3d = false;
+      saveSettings();
+      syncTerrain3dUI();
+      clearTerrainCleanly(map.getCenter(), map.getZoom(), map.getBearing());
+      terrainApplied = false;
+      terrainBusy = false;
     }
     const zoom = QUICK_ZOOM[level];
     const p = freshPosInCurrentResort();
