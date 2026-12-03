@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.4.1";
+  const APP_VERSION = "3.4.2";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -3707,7 +3707,7 @@
       }
       $("stat-cache").textContent = shell + totalTiles;
       const offline = !navigator.onLine;
-      const pill = $("offline-btn");
+      const pill = $("offline-status");
       const need = allTileUrls(bmId, activeMaxZoom()).length;
       const tileNote = activeTiles >= need && need > 0
         ? `${bm.label} ✅ (${activeTiles}/${need} 张)`

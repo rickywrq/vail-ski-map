@@ -71,10 +71,23 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 
 /* ---------- Top HUD ---------- */
 .top-hud {
-  position: absolute; top: calc(var(--safe-top) + 14px); left: 10px; right: 10px; z-index: 20;
-  display: flex; flex-direction: column; gap: 7px; pointer-events: none;
+  position: absolute; top: calc(var(--safe-top) + 4px); left: 10px; right: 10px; z-index: 20;
+  display: flex; flex-direction: column; gap: 5px; pointer-events: none;
 }
 .top-hud > * { pointer-events: auto; }
+.top-hud > .status-badge { pointer-events: none; }
+
+.status-badge {
+  align-self: center;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 9px; border-radius: 999px;
+  background: var(--surface); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  font-size: 10.5px; font-weight: 700; color: var(--muted); line-height: 1.3; white-space: nowrap;
+}
+.status-badge .dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: #f59e0b; }
+.status-badge.ready .dot { background: #16a34a; }
+.status-badge.offline .dot { background: #0ea5e9; }
 
 .search-bar {
   display: flex; align-items: center; gap: 6px;
@@ -85,10 +98,12 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 .resort-picker select {
   appearance: none; -webkit-appearance: none;
   border: none; border-radius: 10px; background: var(--brand); color: #fff;
-  font-size: 16px; font-weight: 700; padding: 5px 24px 5px 10px; max-width: 138px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
-  background-position: right 9px center;
-  background-size: 10px 6px; background-repeat: no-repeat;
+  font-family: "SF Pro Condensed", "Arial Narrow", "Helvetica Neue Condensed Bold", "Roboto Condensed", -apple-system, sans-serif;
+  font-stretch: condensed; letter-spacing: -0.025em; white-space: nowrap;
+  font-size: 16px; font-weight: 700; padding: 5px 20px 5px 9px; max-width: 118px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-position: right 7px center;
+  background-size: 9px 6px; background-repeat: no-repeat;
   cursor: pointer;
 }
 
@@ -102,13 +117,14 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
   padding: 6px; border-radius: 8px; cursor: pointer; min-width: 32px; min-height: 32px;
 }
 
-.status-pill {
-  display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--surface-2);
-  font-size: 11.5px; font-weight: 700; padding: 6px 9px; border-radius: 999px; white-space: nowrap; cursor: pointer;
+.gear-btn {
+  width: 34px; height: 34px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+  border-radius: 10px; padding: 0; cursor: pointer;
 }
-.status-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; }
-.status-pill.ready .dot { background: #16a34a; }
-.status-pill.offline .dot { background: #0ea5e9; }
+.gear-btn svg { width: 19px; height: 19px; }
+.gear-btn:active { transform: scale(0.93); }
 
 .search-results {
   list-style: none; margin: 0; padding: 6px; max-height: 45dvh; overflow-y: auto;
@@ -557,8 +573,9 @@ button, input, select { font: inherit; color: inherit; touch-action: manipulatio
 
 /* ---------- Glove Mode (手套模式) ---------- */
 :root[data-glove="on"] .search-bar { padding: 8px 10px; gap: 8px; border-width: 1.5px; }
-:root[data-glove="on"] .resort-picker select { padding: 9px 26px 9px 12px; font-size: 16px; }
-:root[data-glove="on"] .status-pill { padding: 9px 12px; font-size: 13.5px; }
+:root[data-glove="on"] .resort-picker select { padding: 9px 22px 9px 10px; font-size: 16px; max-width: 126px; }
+:root[data-glove="on"] .gear-btn { width: 44px; height: 44px; border-radius: 12px; }
+:root[data-glove="on"] .gear-btn svg { width: 22px; height: 22px; }
 :root[data-glove="on"] .chip { padding: 10px 14px; font-size: 14.5px; border-width: 1.5px; }
 :root[data-glove="on"] .filter-menu { width: min(270px, 84vw); padding: 10px; gap: 6px; }
 :root[data-glove="on"] .fpreset { padding: 10px 6px; font-size: 13.5px; }
