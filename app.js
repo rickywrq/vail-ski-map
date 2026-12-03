@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "3.3.3";
+  const APP_VERSION = "3.3.4";
   const FT = 3.28084;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -97,6 +97,7 @@
     runs: [],
     lifts: [],
     pois: [],
+    steep: [],
     searchIndex: [],
     watchId: null,
     follow: false,
@@ -590,14 +591,68 @@
     return ["in", ["get", "difficulty"], ["literal", allowed]];
   }
 
+  function allowedDifficultiesSet() {
+    const allowed = new Set();
+    if (settings.diffFilter.includes("green")) { allowed.add("novice"); allowed.add("easy"); }
+    if (settings.diffFilter.includes("blue")) allowed.add("intermediate");
+    if (settings.diffFilter.includes("black")) allowed.add("advanced");
+    if (settings.diffFilter.includes("double-black")) allowed.add("expert");
+    if (settings.diffFilter.length === ALL_DIFFS.length) allowed.add("unknown");
+    return allowed;
+  }
+
+  function updateSteepLabels(b1) {
+    const src = map?.getSource("steepLabels");
+    if (!src) return;
+    if (!settings.slope || !state.steep.length) {
+      src.setData({ type: "FeatureCollection", features: [] });
+      return;
+    }
+    const allowed = allowedDifficultiesSet();
+    const candidates = [];
+    for (const f of state.steep) {
+      const deg = f.properties?.deg;
+      const diff = f.properties?.difficulty || "unknown";
+      if (deg == null || deg < b1 || !allowed.has(diff)) continue;
+      const coords = f.geometry?.coordinates;
+      if (!coords || coords.length < 2) continue;
+      const mid = coords[Math.floor(coords.length / 2)];
+      const prev = coords[Math.max(0, Math.floor(coords.length / 2) - 1)];
+      const lng = coords.length === 2 ? (prev[0] + mid[0]) / 2 : mid[0];
+      const lat = coords.length === 2 ? (prev[1] + mid[1]) / 2 : mid[1];
+      candidates.push({ deg, diff, lng, lat });
+    }
+    // Steepest pitches first; collapse adjacent 2-deg sub-segments within 95 m into one peak label
+    candidates.sort((a, b) => b.deg - a.deg);
+    const picked = [];
+    const r2 = 95 * 95;
+    for (const c of candidates) {
+      const kx = Math.cos(toRad(c.lat)) * 111320;
+      const ky = 110540;
+      let tooClose = false;
+      for (const p of picked) {
+        if (p.diff !== c.diff) continue;
+        const dx = (c.lng - p.lng) * kx;
+        const dy = (c.lat - p.lat) * ky;
+        if (dx * dx + dy * dy < r2) { tooClose = true; break; }
+      }
+      if (!tooClose) picked.push(c);
+    }
+    src.setData({
+      type: "FeatureCollection",
+      features: picked.map((p) => ({
+        type: "Feature",
+        properties: { deg: p.deg, difficulty: p.diff },
+        geometry: { type: "Point", coordinates: [p.lng, p.lat] }
+      }))
+    });
+  }
+
   function applySlopeStyle() {
     if (!mapReady) return;
     const [t1, t2, t3] = normalizeSlopeRange(settings.slopeRange);
     const t = resolvedTheme();
-    const p = PAL[t];
     const d = diffFilterExpr();
-    const line = ["==", ["geometry-type"], "LineString"];
-    const lf = d ? ["all", line, d] : line;
 
     // 2-deg even bins: subtract 1 so odd thresholds like 15/25/35 align cleanly with straddling bins
     const b1 = t1 - 1;
@@ -608,10 +663,10 @@
     map.setFilter("steep-halo", d ? ["all", d, steepCond] : steepCond);
     map.setPaintProperty("steep-halo", "line-color", ["step", ["get", "deg"], "#facc15", b2, "#f97316", b3, "#dc2626"]);
 
-    map.setFilter("slope-labels", ["all", lf, ["has", "max_deg"], [">=", ["get", "max_deg"], Math.max(8, t1)], [">=", ["coalesce", ["get", "len_m"], 0], 120]]);
+    updateSteepLabels(b1);
     map.setPaintProperty("slope-labels", "text-color", t === "dark"
-      ? ["step", ["get", "max_deg"], p.lUnk, t1, "#fde047", t2, "#fb923c", t3, "#f87171"]
-      : ["step", ["get", "max_deg"], p.lUnk, t1, "#b45309", t2, "#c2410c", t3, "#b91c1c"]);
+      ? ["step", ["get", "deg"], "#fde047", b2, "#fb923c", b3, "#f87171"]
+      : ["step", ["get", "deg"], "#b45309", b2, "#c2410c", b3, "#b91c1c"]);
   }
 
   function applyOverlayToggles() {
@@ -691,7 +746,7 @@
       version: 8,
       glyphs,
       sources: {
-        runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(), steep: empty(),
+        runs: empty(), lifts: empty(), liftBases: empty(), pois: empty(), pins: empty(), steep: empty(), steepLabels: empty(),
         skied: empty(), routeRuns: empty(), routeLifts: empty(),
         track: empty(), target: empty(), accuracy: empty(), highlight: empty()
       },
@@ -723,7 +778,7 @@
         // Lift bottom stations: compact dot when zoomed out, gondola icon badge when zoomed in (>= 13.8)
         { id: "lift-base-dot", type: "circle", source: "liftBases", minzoom: 12.2, maxzoom: 13.8, paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 12.2, 3.2, 13.8, 4.8], "circle-color": p.lift, "circle-stroke-color": p.liftCasing, "circle-stroke-width": 1.8 } },
         { id: "runs-labels", type: "symbol", source: "runs", minzoom: 13, filter: ["all", lineOnly, ["!=", ["get", "name"], ""]], layout: { "symbol-placement": "line", "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": ["interpolate", ["linear"], ["zoom"], 13, 10.5, 16, 13], "text-max-angle": 35, "symbol-spacing": 240 }, paint: { "text-color": diffExpr(p.lEasy, p.lInter, p.lAdv, p.lExp, p.lUnk), "text-halo-color": p.halo, "text-halo-width": 2 } },
-        { id: "slope-labels", type: "symbol", source: "runs", minzoom: 13.8, filter: ["all", lineOnly, ["has", "max_deg"], [">=", ["get", "max_deg"], 12], [">=", ["coalesce", ["get", "len_m"], 0], 120]], layout: { visibility: "none", "symbol-placement": "line-center", "text-field": ["concat", ["to-string", ["round", ["get", "max_deg"]]], "°"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 14, 10.5, 16, 12.5], "text-offset": [0, 1.15], "text-keep-upright": true }, paint: { "text-color": ["step", ["get", "max_deg"], p.lUnk, 25, "#b45309", 30, "#c2410c", 35, "#b91c1c"], "text-halo-color": p.halo, "text-halo-width": 2 } },
+        { id: "slope-labels", type: "symbol", source: "steepLabels", minzoom: 14.0, layout: { visibility: "none", "text-field": ["concat", ["to-string", ["get", "deg"]], "°"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 14, 10.5, 16, 12], "text-offset": [0, -0.85], "text-anchor": "bottom", "symbol-sort-key": ["-", 0, ["get", "deg"]], "text-padding": 14 }, paint: { "text-color": ["step", ["get", "deg"], "#b45309", 23, "#c2410c", 29, "#b91c1c"], "text-halo-color": p.halo, "text-halo-width": 2.2 } },
         { id: "lifts-labels", type: "symbol", source: "lifts", minzoom: 12, filter: ["!=", ["get", "label"], ""], layout: { "symbol-placement": "line", "text-field": ["get", "label"], "text-font": ["Noto Sans Bold"], "text-size": ["interpolate", ["linear"], ["zoom"], 12, 11, 15, 13.5], "symbol-spacing": 260 }, paint: { "text-color": p.liftText, "text-halo-color": p.halo, "text-halo-width": 2.2 } },
         // POIs & Lift Bases: distinct non-conflicting dots (z12.4-13.8), then crisp category icon badges (z >= 13.8, never culled by labels)
         { id: "pois-dot", type: "circle", source: "pois", minzoom: 12.4, maxzoom: 13.8, filter: ["!=", ["get", "category"], "lift_station"], paint: { "circle-radius": ["match", ["get", "category"], ["patrol", "aed"], 4.6, "peak", 4.4, 3.6], "circle-color": ["match", ["get", "category"], "peak", POI_COLORS.peak, "lodge", POI_COLORS.lodge, "patrol", POI_COLORS.patrol, "aed", POI_COLORS.aed, "toilets", POI_COLORS.toilets, "parking", POI_COLORS.parking, POI_COLORS.viewpoint], "circle-stroke-color": ["match", ["get", "category"], ["patrol", "aed"], "#dc2626", p.casing], "circle-stroke-width": ["match", ["get", "category"], ["patrol", "aed"], 2.3, 1.6] } },
@@ -828,6 +883,7 @@
     state.runs = runs;
     state.lifts = lifts;
     state.pois = pois;
+    state.steep = steep;
 
     const fc = (features) => ({ type: "FeatureCollection", features });
     // Strip bbox before handing to MapLibre (it expects GeoJSON bbox order, ours is fine but keep payload lean)
@@ -845,6 +901,7 @@
     buildSearchIndex();
     updateResortStats();
     updateSkiedLayer();
+    applySlopeStyle();
   }
 
   function runKey(f) {
